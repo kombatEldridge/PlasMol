@@ -24,7 +24,7 @@ def test_get_driver_no_legacy_dch():
         get_driver("dch")
 
 
-def test_survey_always_runs_and_skips_propagation(monkeypatch):
+def test_survey_always_runs_and_skips_propagation(monkeypatch, tmp_path):
     params = SimpleNamespace(
         has_core_hole=True,
         mo_removal_index_dict={0: 2, 1: 2},
@@ -34,6 +34,7 @@ def test_survey_always_runs_and_skips_propagation(monkeypatch):
     contrib = MagicMock()
     monkeypatch.setattr(core_hole_mod, "MOLECULE", MagicMock(return_value=fake_mol))
     monkeypatch.setattr(core_hole_mod, "_mo_atom_contribution", contrib)
+    monkeypatch.setattr(core_hole_mod, "SURVEY_FILE", str(tmp_path / "mo_survey.txt"))
     core_hole_mod.run(params)
     assert params.has_core_hole is False
     assert contrib.call_count == 2

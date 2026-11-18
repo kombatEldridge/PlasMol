@@ -5,6 +5,7 @@ import numpy as np
 from pathlib import Path
 from plasmol.utils import constants
 from plasmol.utils.csv import update_csv, init_csv
+from plasmol.quantum.core_hole import update_mo_occupations
 from plasmol.quantum.propagation import propagation
 from plasmol.classical.meep_verbosity import meep_io_context, meep_quiet_run
 
@@ -190,7 +191,7 @@ class SIMULATION:
         if getattr(self, 'has_core_hole', False):
             # The sudden-hole state before any step. Each later row is stamped
             # with the time the propagated state reached.
-            self.molecule.get_mo_occupations(0.0)
+            update_mo_occupations(self.molecule, 0.0)
 
         try:
             self._progress_total_steps = max(1, round(self.t_end_meep / self.dt_meep))

@@ -251,7 +251,7 @@ They stop being a description of the physical ion once the clock passes the Auge
 4. F. Covito, E. Perfetto, A. Rubio, and G. Stefanucci, “Real-time dynamics of Auger wave packets and decays in ultrafast charge migration processes,” *Phys. Rev. A* **97**, 061401(R) (2018).
 5. K. Lopata and N. Govind, “Near and Above Ionization Electronic Excitations with Non-Hermitian Real-Time Time-Dependent Density Functional Theory,” *J. Chem. Theory Comput.* **9**, 4939 (2013). The absorber used in this code, tested on spectra from 0 to 50 eV.
 
-The Fock matrix, the absorber, and the sudden hole are `get_F_orth`, `get_gamma_ao`, and `remove_core_electrons` in `plasmol/quantum/molecule.py`. The time step is the Magnus exponential in `plasmol/quantum/propagators/magnus2.py`. The neutral eigenvalues and the sudden-hole eigenvalues were recomputed at $\omega = 0.351340$, Cartesian aug-cc-pVTZ, charge 0, spin 1, and the same occupation constraint. The neutral energy matches the production value. The occupation numbers are from the finished field-free 10000 au run and from the hybrid runs with and without the absorber.
+The Fock matrix and the absorber are `get_F_orth` and `get_gamma_ao` in `plasmol/quantum/molecule.py`. The sudden hole is `remove_core_electrons` in `plasmol/quantum/core_hole.py`. The time step is the Magnus exponential in `plasmol/quantum/propagators/magnus2.py`. The neutral eigenvalues and the sudden-hole eigenvalues were recomputed at $\omega = 0.351340$, Cartesian aug-cc-pVTZ, charge 0, spin 1, and the same occupation constraint. The neutral energy matches the production value. The occupation numbers are from the finished field-free 10000 au run and from the hybrid runs with and without the absorber.
 
 ## See also
 

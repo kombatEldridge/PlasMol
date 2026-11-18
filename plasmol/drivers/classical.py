@@ -1,9 +1,7 @@
 # drivers/classical.py
-import os
 import sys
 import logging
 from plasmol.classical.simulation import SIMULATION
-from plasmol.utils.checkpoint import init_checkpoint
 
 def run(params):
     try:

@@ -64,8 +64,8 @@ param_defs = [
     ('molecule_xc', ['molecule', 'xc'], False, 'has_molecule', None, 'molecule', str, "Exchange-correlation functional", None),
     ('molecule_lrc_parameter', ['molecule', 'lrc_parameter'], False, 'has_molecule', None, 'molecule', (float, str), "Long-range correction parameter (mu/omega) for RSH functionals", "a.u."),
     ('molecule_propagator_str', ['molecule', 'propagator', "type"], False, 'has_molecule', 'magnus2', 'molecule', str, "Time-propagation algorithm", None),
-    ('molecule_pc_convergence', ['molecule', 'propagator', "pc_convergence"], False, 'has_molecule', 1e-12, 'molecule', (int, float), "Predictor-corrector convergence threshold (Magnus2 only)", "a.u."),
-    ('molecule_max_iterations', ['molecule', 'propagator', "max_iterations"], False, 'has_molecule', 200, 'molecule', int, "Maximum predictor-corrector iterations (Magnus2 only)", None),
+    ('molecule_pc_convergence', ['molecule', 'propagator', "pc_convergence"], False, 'has_molecule', 1e-12, 'molecule', (int, float), "Predictor-corrector convergence threshold (Magnus2 and RK4)", "a.u."),
+    ('molecule_max_iterations', ['molecule', 'propagator', "max_iterations"], False, 'has_molecule', 200, 'molecule', int, "Maximum predictor-corrector iterations (Magnus2 and RK4)", None),
     ('molecule_hermiticity_tolerance', ['molecule', 'hermiticity_tolerance'], False, 'has_molecule', 1e-12, 'molecule', (int, float), "Tolerance for checking Hermitian matrices", "a.u."),
     
     # Source params (molecule section)

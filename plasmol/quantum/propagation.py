@@ -1,6 +1,8 @@
 # quantum/propagation.py
-import logging 
-from induced_mu import induced_dipole
+import logging
+
+from plasmol.quantum.core_hole import update_mo_occupations
+from plasmol.quantum.induced_dipole import induced_dipole
 
 logger = logging.getLogger("main")
 
@@ -43,7 +45,7 @@ def propagation(params, molecule, exc, propagator):
     #           can be added here          #
     # ------------------------------------ #
     if has_core_hole:
-        molecule.get_mo_occupations(reached_time)
+        update_mo_occupations(molecule, reached_time)
     
     return mu_arr
 

@@ -385,8 +385,8 @@ Omit `rotation` to keep the input frame. The same block is honored on `quantum`,
 | Key | Type | Description | Default | Units |
 | ----- | ------ | --------- | ------------- | ------- |
 | `propagator.type` | str | Time-propagation algorithm ("magnus2", "rk4", or "step") | `"magnus2"` | – |
-| `propagator.pc_convergence` | float | Predictor-corrector convergence threshold (Magnus2 only) | 1e-12 | a.u. |
-| `propagator.max_iterations` | int | Maximum predictor-corrector iterations (Magnus2 only) | 200 | – |
+| `propagator.pc_convergence` | float | Predictor-corrector convergence threshold (Magnus2 and RK4) | 1e-12 | a.u. |
+| `propagator.max_iterations` | int | Maximum predictor-corrector iterations (Magnus2 and RK4) | 200 | – |
 | `hermiticity_tolerance` | float | Tolerance used when checking that matrices are Hermitian | 1e-12 | a.u. |
 
 ### 3.3 Quantum Source (pure quantum runs only)

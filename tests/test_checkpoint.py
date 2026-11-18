@@ -1,0 +1,189 @@
+"""Checkpoint embed, per-direction merge, and file restore."""
+import json
+import os
+from types import SimpleNamespace
+
+import numpy as np
+
+from plasmol.utils.checkpoint import (
+    init_checkpoint,
+    merge_per_direction_checkpoints,
+    restore_files_from_checkpoint,
+    update_checkpoint,
+)
+from plasmol.utils.csv import init_csv, update_csv
+
+
+def _item(value):
+    if isinstance(value, np.ndarray) and value.shape == ():
+        return value.item()
+    return value
+
+
+def _write_inputs(directory, tag):
+    input_path = directory / f"{tag}_input.json"
+    xyz_path = directory / f"{tag}.xyz"
+    field_e = directory / f"{tag}_field_e.csv"
+    field_p = directory / f"{tag}_field_p.csv"
+    core = directory / f"{tag}_core.csv"
+    input_path.write_text(json.dumps({
+        "settings": {"dt": 0.1, "t_end": 1.0},
+        "molecule": {"geometry": xyz_path.name, "basis": "sto3g"},
+    }))
+    xyz_path.write_text("1\nwater\nH 0.0 0.0 0.0\n")
+    init_csv(str(field_e), "electric field")
+    update_csv(str(field_e), 0.1, 1.0, 2.0, 3.0)
+    init_csv(str(field_p), "polarization")
+    update_csv(str(field_p), 0.1, 0.4, 0.5, 0.6)
+    core.write_bytes(b"# core-hole\n\nTimestamps (au),MO index 0\n0.0,1.0\n")
+    return {
+        "input": input_path,
+        "xyz": xyz_path,
+        "field_e": field_e,
+        "field_p": field_p,
+        "core": core,
+    }
+
+
+def _params(directory, paths, propagator, checkpoint_name):
+    return SimpleNamespace(
+        checkpoint_filepath=checkpoint_name,
+        input_file_path=str(paths["input"]),
+        geometry_xyz_filepath=str(paths["xyz"]),
+        has_absorption=False,
+        molecule_spin=0,
+        xyz=["x", "y", "z"],
+        has_core_hole=True,
+        core_hole_mo_occ_filepath=str(paths["core"]),
+        field_e_filepath=str(paths["field_e"]),
+        field_p_filepath=str(paths["field_p"]),
+        propagator=propagator,
+    )
+
+
+def _molecule():
+    return SimpleNamespace(
+        D_ao_0=np.eye(2),
+        mf=SimpleNamespace(mo_coeff=np.arange(4, dtype=float).reshape(2, 2)),
+        F_orth_n12dt=np.array([[0.2, 0.1], [0.1, 0.3]]),
+        C_orth_ndt=np.array([[0.4, 0.0], [0.0, 0.5]]),
+    )
+
+
+def test_update_checkpoint_embeds_bytes_and_propagator_matrix(tmp_path, monkeypatch):
+    """Visible archive stores CSV bytes and only the active propagator matrix.
+
+    A later update reloads the hidden init archive, not the visible file. Deleting
+    field_e therefore does not keep the bytes published by the first update: the
+    missing-file branch preserves the loaded placeholder (None). Init also
+    pre-populates the unused propagator key as None, so magnus2 leaves
+    C_orth_ndt empty and step leaves F_orth_n12dt empty.
+    """
+    monkeypatch.chdir(tmp_path)
+    molecule = _molecule()
+
+    magnus_paths = _write_inputs(tmp_path, "magnus")
+    magnus = _params(tmp_path, magnus_paths, "magnus2", "checkpoint_magnus.npz")
+    init_checkpoint(magnus)
+    originals = {
+        "field_e": magnus_paths["field_e"].read_bytes(),
+        "field_p": magnus_paths["field_p"].read_bytes(),
+        "core": magnus_paths["core"].read_bytes(),
+    }
+    update_checkpoint(magnus, molecule, 1.25)
+    visible = tmp_path / "checkpoint_magnus.npz"
+    data = np.load(visible, allow_pickle=True)
+    try:
+        assert float(_item(data["checkpoint_time"])) == 1.25
+        assert bool(_item(data["updated_after_init"])) is True
+        assert _item(data["field_e_content"]) == originals["field_e"]
+        assert _item(data["field_p_content"]) == originals["field_p"]
+        assert _item(data["core_hole_mo_occ_content"]) == originals["core"]
+        assert np.allclose(data["F_orth_n12dt"], molecule.F_orth_n12dt)
+        assert "C_orth_ndt" in data.files
+        assert _item(data["C_orth_ndt"]) is None
+    finally:
+        data.close()
+
+    step_paths = _write_inputs(tmp_path, "step")
+    step = _params(tmp_path, step_paths, "step", "checkpoint_step.npz")
+    init_checkpoint(step)
+    update_checkpoint(step, molecule, 4.5)
+    data = np.load(tmp_path / "checkpoint_step.npz", allow_pickle=True)
+    try:
+        assert np.allclose(data["C_orth_ndt"], molecule.C_orth_ndt)
+        assert "F_orth_n12dt" in data.files
+        assert _item(data["F_orth_n12dt"]) is None
+    finally:
+        data.close()
+
+    os.remove(magnus_paths["field_e"])
+    update_checkpoint(magnus, molecule, 2.5)
+    data = np.load(visible, allow_pickle=True)
+    try:
+        assert float(_item(data["checkpoint_time"])) == 2.5
+        assert _item(data["field_e_content"]) is None
+        assert _item(data["field_p_content"]) == originals["field_p"]
+        assert _item(data["core_hole_mo_occ_content"]) == originals["core"]
+    finally:
+        data.close()
+
+
+def test_merge_per_direction_checkpoints_does_not_stomp_sibling_time(tmp_path, monkeypatch):
+    """A placeholder sibling time inside another direction's archive is ignored."""
+    monkeypatch.chdir(tmp_path)
+    np.savez(
+        ".checkpoint_x.npz",
+        checkpoint_time_x=1.5,
+        field_e_x_content=b"x",
+        checkpoint_time_y=0.0,
+    )
+    np.savez(
+        ".checkpoint_y.npz",
+        checkpoint_time_y=2.5,
+        field_e_y_content=b"y",
+    )
+    params = SimpleNamespace(xyz=["x", "y", "z"])
+    assert merge_per_direction_checkpoints(params, "checkpoint.npz") is True
+
+    for name in ("checkpoint.npz", ".checkpoint.npz"):
+        data = np.load(tmp_path / name, allow_pickle=True)
+        try:
+            assert float(np.asarray(data["checkpoint_time_x"]).reshape(-1)[0]) == 1.5
+            assert float(np.asarray(data["checkpoint_time_y"]).reshape(-1)[0]) == 2.5
+            assert float(np.asarray(data["checkpoint_time_z"]).reshape(-1)[0]) == 0.0
+            assert _item(data["field_e_x_content"]) == b"x"
+            assert _item(data["field_e_y_content"]) == b"y"
+        finally:
+            data.close()
+
+
+def test_restore_files_writes_core_hole_csv_and_keeps_checkpoint(tmp_path, monkeypatch):
+    """Restore writes the core-hole CSV and records the archive without deleting it."""
+    monkeypatch.chdir(tmp_path)
+    paths = _write_inputs(tmp_path, "restore")
+    params = _params(tmp_path, paths, "magnus2", "checkpoint.npz")
+    init_checkpoint(params)
+    update_checkpoint(params, _molecule(), 3.5)
+    core_bytes = paths["core"].read_bytes()
+    archive = str((tmp_path / "checkpoint.npz").resolve())
+
+    os.remove(paths["core"])
+    os.remove(paths["field_e"])
+    os.remove(paths["field_p"])
+    restored = restore_files_from_checkpoint(archive)
+
+    payload = json.loads((tmp_path / restored["restored_input_filepath"]).read_text())
+    assert payload["additional_parameters"]["checkpoint_filename_used"] == archive
+    assert payload["molecule"]["geometry"].endswith("_restored.xyz")
+    assert restored["restored_xyz_filepath"].endswith("_restored.xyz")
+    assert (tmp_path / restored["restored_xyz_filepath"]).read_bytes() == paths["xyz"].read_bytes()
+    assert paths["core"].read_bytes() == core_bytes
+    assert os.path.isfile(archive)
+    assert "resumed" not in restored
+    assert set(restored) == {
+        "restored_input_filepath",
+        "restored_xyz_filepath",
+        "checkpoint_path",
+    }
+    assert restored["checkpoint_path"] == archive

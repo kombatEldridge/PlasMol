@@ -1,5 +1,4 @@
 # drivers/plasmol.py
-import csv
 import os
 import sys
 import logging

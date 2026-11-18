@@ -1,12 +1,17 @@
-# quantum/resume_molecule.py
-"""Restore the molecule state a checkpoint left behind.
+# quantum/matrices.py
+"""Generate the matricies necessary for the molecule.
 
-The checkpoint saves the orbitals after a step and labels them with the time
-that step started. It does not save ``F_orth``. The following step propagates
-with the Fock of that restored density and the field at the label,
-``E(checkpoint_time)``, not the field one step later. Magnus keeps the saved
-midpoint Fock, and the step propagator keeps the saved ``C_orth_ndt``. A
-direction an absorption checkpoint never reached is built as a fresh start.
+Restores the molecule from a checkpoint if present.
+    The checkpoint saves the orbitals after a step and labels them with the time
+    that step started. It does not save ``F_orth``. Magnus propagates the next
+    step with the Fock of that restored density and the field at the label,
+    ``E(checkpoint_time)``, not the field one step later. RK4 and the step
+    propagator rebuild the Fock from the density and the field of the call.
+
+    Magnus keeps the saved midpoint Fock. The step propagator keeps ``C_orth_ndt``,
+    the orthonormal coefficients one step behind the saved orbitals, or ``None``
+    until the first step has run. A direction an absorption checkpoint never
+    reached is built as a fresh start.
 """
 import os
 import logging
@@ -53,9 +58,11 @@ def _field_at_checkpoint(molecule, suffix):
 def initialize_density_and_fock(molecule):
     """Set ``D_ao_0``, ``D_ao``, ``F_orth``, and the propagator extras.
 
-    On resume, ``F_orth`` includes ``E(checkpoint_time)``. The midpoint Fock and
-    the step-propagator coefficients are copied from the checkpoint, not rebuilt.
-    A fresh run builds a field-free Fock: no step has stored a field yet.
+    On resume, ``F_orth`` includes ``E(checkpoint_time)``. Magnus uses that matrix
+    on the next step. RK4 and the step propagator do not: each rebuilds F from the
+    field of the call. The midpoint Fock and the lagged step coefficients are
+    copied from the checkpoint, not rebuilt. A fresh run builds a field-free Fock
+    and leaves ``C_orth_ndt`` unset until the first step.
     """
     if _direction_has_checkpoint(molecule):
         suffix = _checkpoint_suffix(molecule)
@@ -64,7 +71,8 @@ def initialize_density_and_fock(molecule):
         molecule.mf.mo_coeff = saved[f"mo_coeff{suffix}"]
         molecule.D_ao = molecule.mf.make_rdm1(mo_occ=molecule.occ)
         # The finished step stored F[D(t+dt), E(t)] and the checkpoint labeled it t.
-        # The next step propagates with that Fock, so exc is E(checkpoint_time).
+        # Magnus propagates with that Fock, so this rebuild uses E(checkpoint_time).
+        # RK4 and the step propagator ignore the result and rebuild from the call.
         molecule.F_orth = molecule.get_F_orth(molecule.D_ao, _field_at_checkpoint(molecule, suffix))
         propagator = molecule.molecule_propagator_str
         if propagator == "magnus2":
@@ -84,7 +92,8 @@ def initialize_density_and_fock(molecule):
     if molecule.molecule_propagator_str == "magnus2":
         molecule.F_orth_n12dt = molecule.F_orth
     elif molecule.molecule_propagator_str == "step":
-        molecule.C_orth_ndt = molecule.rotate_coeff_to_orth(molecule.mf.mo_coeff)
+        # No C(-dt) exists yet. propagate() takes one Euler step, then starts leaping.
+        molecule.C_orth_ndt = None
 
 
 def open_mo_occ_csv(molecule, filepath):

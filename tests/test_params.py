@@ -944,3 +944,90 @@ def test_checkpoint_disabled_when_nanoparticle_present(tmp_path):
     assert p.has_nanoparticle is True
     assert getattr(p, "has_checkpoint", False) is False
     assert not hasattr(p, "checkpoint_filepath")
+
+
+def test_absorption_form_prefixes_directional_filepaths(tmp_path):
+    cfg = {
+        "settings": {
+            "dt": 0.05,
+            "t_end": 2.0,
+            "driver": {
+                "name": "absorption",
+                "spectrum_filepath": "spectrum.png",
+                "polarization": "full",
+            },
+        },
+        "molecule": {
+            "geometry": [{"atom": "H", "coord": [0.0, 0.0, 0.0]}],
+            "geometry_units": "bohr",
+            "basis": "sto3g",
+            "xc": "pbe0",
+            "source": {"type": "kick"},
+        },
+        "files": {
+            "field_e_filepath": "e.csv",
+            "field_p_filepath": "p.csv",
+            "spectra_e_vs_p_filepath": "spec.png",
+        },
+    }
+    json_path = tmp_path / "abs_dirs.json"
+    json_path.write_text(json.dumps(cfg))
+    p = PARAMS(Namespace(input=str(json_path), verbose=0, log=None, checkpoint=None))
+    for direction in ("x", "y", "z"):
+        assert getattr(p, f"field_e_{direction}_filepath") == f"{direction}_dir/e.csv"
+        assert getattr(p, f"field_p_{direction}_filepath") == f"{direction}_dir/p.csv"
+        assert getattr(p, f"spectra_e_{direction}_vs_p_{direction}_filepath") == f"{direction}_dir/spec.png"
+
+
+def test_absorption_reference_only_recomputes_even_if_ref_exists(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "field_e_ref.csv").write_text("time,xx,yy,zz\n")
+    cfg = {
+        "settings": {
+            "dt": 0.05,
+            "t_end": 2.0,
+            "driver": {
+                "name": "absorption",
+                "reference_only": True,
+                "polarization": "full",
+            },
+        },
+        "plasmon": {
+            "simulation": {
+                "cell_length": 0.2,
+                "pml_thickness": 0.02,
+                "surrounding_material_index": 1.0,
+            },
+            "source": {
+                "type": "gaussian",
+                "center": [0, 0, 0],
+                "size": [0.2, 0, 0],
+                "component": "z",
+                "additional_parameters": {"wavelength": 0.5},
+            },
+            "molecule": {"position": [0, 0, 0]},
+        },
+        "molecule": {
+            "geometry": [{"atom": "H", "coord": [0.0, 0.0, 0.0]}],
+            "geometry_units": "bohr",
+            "basis": "sto3g",
+            "xc": "pbe0",
+        },
+    }
+    json_path = tmp_path / "abs_ref_only.json"
+    json_path.write_text(json.dumps(cfg))
+    p = PARAMS(Namespace(input=str(json_path), verbose=0, log=None, checkpoint=None))
+    assert p.absorption_reference_only is True
+    assert p.absorption_use_existing_e_field_ref is False
+    assert p.absorption_field_e_ref_filepath == "field_e_ref.csv"
+    assert p.absorption_polarization == "full"
+
+
+def test_checkpoint_frequency_time_becomes_steps(tmp_path):
+    cfg = copy.deepcopy(BASE_CONFIG)
+    cfg.pop("plasmon", None)
+    cfg["files"]["checkpoint"] = {"filepath": "cp.npz", "frequency_time": 1.0}
+    p = PARAMS(make_bad_config(tmp_path, cfg, "ckpt_time.json"))
+    assert p.has_checkpoint is True
+    assert p.checkpoint_frequency_time == 1.0
+    assert p.checkpoint_frequency_steps == 2

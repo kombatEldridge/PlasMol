@@ -11,10 +11,8 @@ The driver will:
 - Save a plot "verify_source_Ez.png" (and other components if recorded).
 """
 import logging
-import os
 import matplotlib.pyplot as plt
 import numpy as np
-import meep as mp
 
 from plasmol.classical.simulation import SIMULATION
 

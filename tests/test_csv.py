@@ -1,6 +1,4 @@
 """CSV helpers used by field and MO-occupation logging."""
-from pathlib import Path
-
 from plasmol.utils.csv import init_csv, update_csv
 
 

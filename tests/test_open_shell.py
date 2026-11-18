@@ -1,14 +1,10 @@
 # tests/test_open_shell.py
 """Granular tests for open-shell (UKS) support in PlasMol."""
-import copy
-import json
 import pytest
 import numpy as np
 from argparse import Namespace
 from pyscf import dft
 
-from plasmol.utils.params import PARAMS
-from plasmol.quantum.molecule import MOLECULE
 from plasmol.quantum.propagation import propagation
 from plasmol.quantum.propagators.rk4 import propagate as propagate_rk4
 from plasmol.quantum.propagators.step import propagate as propagate_step
@@ -134,13 +130,13 @@ def test_get_F_orth_external_field_broadcasts_to_both_spins(h_atom_molecule):
 
 def test_calculate_mu_shape_uks(h_atom_molecule):
     nao = h_atom_molecule.mf.mol.nao
-    mu = h_atom_molecule.calculate_mu()
+    mu = h_atom_molecule.mu
     assert mu.shape == (3, nao, nao)
 
 def test_calculate_mu_unchanged_by_spin(h2_cation_molecule, h2_closed_shell_molecule):
     """Dipole integrals depend only on geometry/basis, not on whether we ran UKS or RKS."""
-    mu_uks = h2_cation_molecule.calculate_mu()
-    mu_rks = h2_closed_shell_molecule.calculate_mu()
+    mu_uks = h2_cation_molecule.mu
+    mu_rks = h2_closed_shell_molecule.mu
     assert mu_uks.shape == mu_rks.shape  # same basis, same atoms
 
 def _zero_field():
@@ -171,18 +167,19 @@ def test_rk4_uks_preserves_hermiticity_per_spin(li_atom_molecule):
 # ---- step ----
 def test_step_uks_single_step_shapes_preserved(h_atom_molecule):
     m = h_atom_molecule
-    # step requires C_orth_ndt to be set; magnus2 path doesn't apply here.
-    if not hasattr(m, "C_orth_ndt"):
-        m.C_orth_ndt = m.rotate_coeff_to_orth(m.mf.mo_coeff)
+    # RK4 fixtures have no lag. None selects the Euler startup, not a 2*dt leap.
+    m.C_orth_ndt = None
+    C_before = m.rotate_coeff_to_orth(m.mf.mo_coeff)
     nao = m.mf.mol.nao
     propagate_step(dt=m.dt, molecule=m, exc=_zero_field())
     assert m.D_ao.shape == (2, nao, nao)
     assert np.asarray(m.C_orth_ndt).shape == (2, nao, m.C_orth_ndt[0].shape[1])
+    assert np.allclose(m.C_orth_ndt, C_before)
+    assert not np.allclose(m.C_orth_ndt, m.rotate_coeff_to_orth(m.mf.mo_coeff))
 
 def test_step_uks_preserves_total_electrons(li_atom_molecule):
     m = li_atom_molecule
-    if not hasattr(m, "C_orth_ndt"):
-        m.C_orth_ndt = m.rotate_coeff_to_orth(m.mf.mo_coeff)
+    m.C_orth_ndt = None
     S = m.mf.get_ovlp()
     propagate_step(dt=m.dt, molecule=m, exc=_zero_field())
     n_total = np.trace(m.D_ao.sum(axis=0) @ S).real
@@ -344,7 +341,7 @@ def test_expm_wrapper_handles_3d_via_per_spin_loop():
 def test_initial_dipole_is_zero_uks(h_atom_molecule):
     """At t=0 with no perturbation, D == D_0, so induced dipole is exactly zero."""
     mu_arr = np.zeros(3)
-    mu = h_atom_molecule.calculate_mu()
+    mu = h_atom_molecule.mu
     D = h_atom_molecule.D_ao.sum(axis=0)
     D0 = h_atom_molecule.D_ao_0.sum(axis=0)
     for i in range(3):
@@ -353,7 +350,7 @@ def test_initial_dipole_is_zero_uks(h_atom_molecule):
 
 def test_dipole_sums_alpha_plus_beta(li_atom_molecule):
     """Verify that the spin-summed dipole equals α + β contributions."""
-    mu = li_atom_molecule.calculate_mu()
+    mu = li_atom_molecule.mu
     D_a, D_b = li_atom_molecule.D_ao[0], li_atom_molecule.D_ao[1]
     for i in range(3):
         mu_total = np.trace(mu[i] @ (D_a + D_b)).real
@@ -385,7 +382,7 @@ def test_rks_h2_F_orth_is_2d(h2_closed_shell_molecule):
     assert h2_closed_shell_molecule.F_orth.ndim == 2
 
 def test_rks_dipole_path_still_uses_2d_density(h2_closed_shell_molecule):
-    mu = h2_closed_shell_molecule.calculate_mu()
+    mu = h2_closed_shell_molecule.mu
     D = h2_closed_shell_molecule.D_ao
     D0 = h2_closed_shell_molecule.D_ao_0
     assert D.ndim == 2 and D0.ndim == 2
@@ -420,4 +417,62 @@ def test_checkpoint_roundtrip_preserves_uks_shapes(h_atom_molecule, tmp_path):
     nao = h_atom_molecule.mf.mol.nao
     assert data["D_ao_0"].shape == (2, nao, nao)
     assert data["mo_coeff"].shape[0] == 2  # leading spin axis preserved
+
+
+def _cap_dict(eps0, clamp):
+    return {"gam0": 1.0, "xi": 1.0, "eps0": eps0, "clamp": clamp}
+
+
+def _orth(mol, gamma):
+    return mol.X.conj().T @ gamma @ mol.X
+
+
+def test_static_cap_caches_gamma_and_dynamic_cap_rebuilds(h2_closed_shell_molecule, h_atom_molecule):
+    for mol in (h2_closed_shell_molecule, h_atom_molecule):
+        calls = []
+        real_gamma = mol.get_gamma_ao
+
+        def wrapped(*args, _real=real_gamma, _calls=calls, **kwargs):
+            _calls.append(kwargs.get("D_ao"))
+            return _real(*args, **kwargs)
+
+        mol.get_gamma_ao = wrapped
+        density = mol.D_ao
+        f0 = mol.get_F_orth(density)
+
+        mol.has_cap = True
+        mol.cap_type = "static"
+        mol.cap_dict = _cap_dict(eps0=50.0, clamp=1e-3)
+        if hasattr(mol, "Gamma_ao_0"):
+            del mol.Gamma_ao_0
+        calls.clear()
+        f_high = mol.get_F_orth(density)
+        assert len(calls) == 1
+        assert np.allclose(f_high, f0)
+
+        # The static term is cached. A second call must not rebuild Gamma.
+        calls.clear()
+        f_high_again = mol.get_F_orth(density)
+        assert calls == []
+        assert np.allclose(f_high_again, f0)
+
+        del mol.Gamma_ao_0
+        mol.cap_dict = _cap_dict(eps0=-50.0, clamp=1e-3)
+        f_low = mol.get_F_orth(density)
+        gamma = mol.Gamma_ao_0
+        if mol.is_open_shell:
+            expected = np.stack([-1j * _orth(mol, gamma[s]) for s in range(2)])
+        else:
+            expected = -1j * _orth(mol, gamma)
+        assert np.allclose(f_low - f0, expected)
+        assert not np.allclose(f_low, f0)
+
+        mol.cap_type = "dynamic"
+        other = density * 0.5
+        calls.clear()
+        mol.get_F_orth(density)
+        mol.get_F_orth(other)
+        assert len(calls) == 2
+        assert calls[0] is density
+        assert calls[1] is other
 

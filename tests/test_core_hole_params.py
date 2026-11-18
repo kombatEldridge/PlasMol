@@ -249,3 +249,61 @@ def test_core_hole_unknown_section_key(tmp_path):
     cfg["molecule"]["core_hole"]["not_a_key"] = True
     with pytest.raises(ValueError, match="Unknown key"):
         _params(tmp_path, cfg, "unknown_ch.json")
+
+
+def test_plasmol_core_hole_reaches_propagator_params(tmp_path):
+    cfg = _production_cfg()
+    cfg["settings"]["driver"] = "plasmol"
+    cfg["molecule"].pop("source", None)
+    cfg["plasmon"] = {
+        "simulation": {
+            "cell_length": 0.2,
+            "pml_thickness": 0.02,
+            "surrounding_material_index": 1.0,
+        },
+        "source": {
+            "type": "gaussian",
+            "center": [0, 0, 0],
+            "size": [0.2, 0, 0],
+            "component": "z",
+            "additional_parameters": {"wavelength": 0.5},
+        },
+        "molecule": {"position": [0, 0, 0]},
+    }
+    p = _params(tmp_path, cfg, "plasmol_ch.json")
+    assert p.driver_str == "plasmol"
+    assert p.has_core_hole is True
+    assert p.mo_removal_index_dict == {0: 2}
+    assert p.molecule_propagator_params["has_core_hole"] is True
+
+
+def test_core_hole_survey_propagator_params_stay_false(tmp_path):
+    p = _params(tmp_path, _survey_cfg({"0": 2, "1": 1, "2": 1}), "survey_prop.json")
+    assert p.driver_str == "core_hole"
+    assert p.has_core_hole is False
+    assert p.molecule_propagator_params["has_core_hole"] is False
+
+
+def test_core_hole_null_watch_and_amplitude_defaults(tmp_path):
+    p = _params(tmp_path, _production_cfg(watch_indices=None), "watch_null.json")
+    # struct skips a null default, and check() does not assign watch_indices.
+    assert not hasattr(p, "core_hole_watch_indices")
+    assert getattr(p, "core_hole_watch_indices", "MISSING") == "MISSING"
+    # maybe_plot_core_hole_occupations uses getattr(..., None).
+    assert getattr(p, "core_hole_watch_indices", None) is None
+    assert p.core_hole_filter_by_amplitude is False
+    assert p.core_hole_amplitude_threshold == 0.2
+
+
+def test_core_hole_dch_nonzero_spin_forces_open_shell(tmp_path):
+    cfg = _production_cfg()
+    cfg["molecule"]["spin"] = 1
+    p = _params(tmp_path, cfg, "dch_spin.json")
+    assert p.force_open_shell is True
+    assert p.has_core_hole is True
+
+
+def test_core_hole_two_mos_reject_three_electrons(tmp_path):
+    cfg = _production_cfg(mo_removal_index_dict={"0": 2, "1": 1})
+    with pytest.raises(ValueError, match="must remove 1 or 2 electrons total, got 3"):
+        _params(tmp_path, cfg, "three_e.json")

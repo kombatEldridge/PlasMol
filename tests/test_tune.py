@@ -1,5 +1,4 @@
 import numpy as np
-import pytest
 from pyscf import gto, dft
 
 from plasmol.drivers.custom_drivers.tune import (

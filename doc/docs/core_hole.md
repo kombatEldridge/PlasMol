@@ -130,8 +130,8 @@ Molecule-only quantum (and molecule-only absorption) core-hole runs support the 
 | Piece | Location |
 | ------- | ---------- |
 | Survey driver | `plasmol/drivers/custom_drivers/core_hole.py` |
-| Sudden ionization | `MOLECULE.remove_core_electrons` (when `molecule.core_hole` is set) |
-| MO logging | `MOLECULE.get_mo_occupations`, `_setup_core_hole_mo_logging` |
+| Sudden ionization | `remove_core_electrons` in `plasmol/quantum/core_hole.py` (when `molecule.core_hole` is set) |
+| MO logging | `get_mo_occupations`, `_setup_core_hole_mo_logging` in `plasmol/quantum/core_hole.py` |
 | Validation | `PARAMS` / `has_core_hole` when `molecule.core_hole` is present |
 | Plotting | `maybe_plot_core_hole_occupations` from quantum / plasmol / absorption workers |
 

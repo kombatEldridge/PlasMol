@@ -25,7 +25,7 @@ _KEY_HELP = {
     "checkpoint_time": "simulation time of this snapshot (a.u.)",
     "D_ao_0": "AO density at t=0 (or current snapshot)",
     "mo_coeff": "MO coefficients",
-    "C_orth_ndt": "step-propagator orthonormal C",
+    "C_orth_ndt": "step-propagator orthonormal C one step behind mo_coeff",
     "F_orth_n12dt": "magnus2 Fock at n+1/2",
     "field_e_content": "embedded field_e.csv bytes",
     "field_p_content": "embedded field_p.csv bytes",

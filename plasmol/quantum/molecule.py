@@ -1,21 +1,14 @@
 # quantum/molecule.py
-import sys
 import math
 import logging
 import numpy as np
-import scipy.linalg
 from pyscf import gto, dft
-from pyscf import lib
 from pyscf.scf import addons
-from pyscf.dft import libxc
 from scipy.linalg import inv
 
-from plasmol.quantum.resume_molecule import (
-    initialize_density_and_fock,
-    open_mo_occ_csv,
-)
+from plasmol.quantum.core_hole import setup_core_hole_mo_logging, remove_core_electrons
+from plasmol.quantum.matrices import initialize_density_and_fock
 from plasmol.utils import constants
-from plasmol.utils.csv import update_csv
 
 logger = logging.getLogger("main")
 
@@ -39,7 +32,6 @@ class MOLECULE():
         Returns:
         None
         """
-        # set all key values that are in params as key values for self
         for key, value in params.__dict__.items():
             setattr(self, key, value)
 
@@ -73,7 +65,7 @@ class MOLECULE():
 
         self.C = self.mf.mo_coeff.copy()
 
-        # "neutral" terminology used for comparison in core-hole funcs
+        # The "neutral" terminology used for comparison in core-hole funcs
         if not self.is_open_shell:
             self.occ_neutral = self.mf.get_occ().copy()
             self.mo_energy = self.mf.mo_energy.copy()
@@ -82,8 +74,8 @@ class MOLECULE():
             self.mo_energy = (self.mf.mo_energy[0].copy(), self.mf.mo_energy[1].copy())
 
         if self.has_core_hole:
-            self._setup_core_hole_mo_logging()
-            self.remove_core_electrons(self.mo_removal_index_dict)
+            setup_core_hole_mo_logging(self)
+            remove_core_electrons(self, self.mo_removal_index_dict)
             self.occ = self.mf.mo_occ
         else:
             self.occ = self.mf.get_occ()
@@ -121,14 +113,19 @@ class MOLECULE():
 
         if not self.is_hermitian(np.dot(self.X.conj().T, self.X), tol=self.molecule_hermiticity_tolerance):
             logger.warning("Orthogonalization matrix X may not be unitary")
-                
+
+        # Resume rebuilds F[D, E] inside initialize_density_and_fock, and that
+        # Fock adds -μ·E. The dipole integrals depend only on the geometry.
+        self.mu = -1 * self.mf.mol.intor('int1e_r', comp=3)
+
+        # We need to load these mats differently depending
+        # on if we are resuming from a checkpoint file 
         initialize_density_and_fock(self)
 
         if not self.is_hermitian(self.D_ao, tol=1e-12):
             raise ValueError("Initial density matrix in AO is not Hermitian")
         
         self.volume = self.get_volume(self.molecule_atoms)
-
 
     def get_F_orth(self, D_ao, exc=None):
         """
@@ -137,7 +134,10 @@ class MOLECULE():
         """
         F_ao = self.mf.get_fock(dm=D_ao).astype(np.complex128)
         if exc is not None:
-            F_ao = F_ao + self.calculate_potential(exc)
+            potential = -1.0 * np.einsum('xij,x->ij', self.mu, exc)
+            if self.is_open_shell:
+                potential = np.stack([potential, potential])
+            F_ao = F_ao + potential
         if self.has_cap:
             cap_kwargs = {k: v for k, v in self.cap_dict.items() if k != "type"}
             if not hasattr(self, 'Gamma_ao_0'):
@@ -203,117 +203,13 @@ class MOLECULE():
             
         # Dividing by 0.14818471 Å³ will set the volume to atomic units.
         return volume / constants.V_AU_AA3
-    
-    def remove_core_electrons(self, mo_removal_index_dict):
-        """
-        Sudden single/double core-hole: remove electrons from selected MOs without
-        re-optimizing the SCF. Density is non-stationary; analysis uses neutral MOs.
 
-        Parameters
-        ----------
-        mo_removal_index_dict : dict
-            Map of 0-based MO index → number of electrons to remove (1 or 2).
-        """
-        mo_gs = self.mf.mo_coeff.copy()
-        mf_gs = self.mf.copy()
-
-        nmo = mo_gs.shape[-1]
-        for mo_idx in mo_removal_index_dict:
-            if mo_idx >= nmo:
-                raise ValueError(
-                    f"MO index {mo_idx} is out of range (molecule has {nmo} MOs, 0-based)."
-                )
-
-        logger.debug("Before removing core electrons:")
-        self.print_occ(5)
-
-        original_charge = self.mf.mol.charge
-        original_spin = self.mf.mol.spin
-
-        n_holes = sum(mo_removal_index_dict.values())
-        if n_holes < 1:
-            raise ValueError("mo_removal_index_dict must remove at least one electron.")
-
-        self.mf.mol.charge = original_charge + n_holes
-        if n_holes == 2:
-            if len(mo_removal_index_dict) == 1:
-                self.mf.mol.spin = original_spin  # closed-shell double hole
-            else:
-                self.mf.mol.spin = original_spin + 2  # one hole on each of two MOs (α,α)
-        else:
-            self.mf.mol.spin = original_spin + 1
-
-        self.mf.mol.build(False, False)
-
-        if self.is_open_shell:
-            setocc = [self.mf.mo_occ[0].copy(), self.mf.mo_occ[1].copy()]
-            for mo, n_remove in mo_removal_index_dict.items():
-                for spin_idx in range(n_remove):
-                    setocc[spin_idx][mo] = 0
-        else:
-            if len(mo_removal_index_dict) != 1 or n_holes != 2:
-                raise ValueError(
-                    "Closed-shell (RKS) core-hole construction only supports a double "
-                    "hole on one MO (remove 2 electrons). Use SCH/two-site holes with "
-                    "an open-shell parent or let the driver force UKS."
-                )
-            setocc = np.asarray(self.mf.mo_occ, dtype=float).copy()
-            for mo, n_remove in mo_removal_index_dict.items():
-                setocc[mo] = 0.0
-
-        dm_sudden = mf_gs.make_rdm1(mo_gs, setocc)
-        # self.mf = addons.mom_occ(self.mf, mo_gs, setocc)
-        self.mf.mo_coeff = mo_gs
-        self.mf.mo_occ = setocc
-        self._core_hole_dm0 = dm_sudden
-
-        logger.debug("After sudden core-hole creation (no SCF re-optimization):")
-        self.print_occ(5)
-
-    
     # ------------------------------------ #
     #              Additional              #
-    #      measurables can be defined      #
+    #       functions can be defined       #
     #    here and added mid-simulation     #
     #      in quantum/propagation.py       #
     # ------------------------------------ #
-
-    def calculate_mu(self):
-        """
-        Calculate the dipole moment integrals for the molecule.
-
-        Sets the origin to the nuclear charge center and computes dipole integrals.
-
-        Parameters:
-        None
-
-        Returns:
-        np.ndarray
-        """
-        mu = -1 * self.mf.mol.intor('int1e_r', comp=3)
-        return mu
-    
-    def calculate_potential(self, exc):
-        """
-        Calculate the potential contribution from an external electric field.
-
-        Uses dipole moment integrals to compute the field-induced potential.
-
-        Parameters:
-        exc : np.ndarray
-            External electric field components [x, y, z] in atomic units.
-
-        Returns:
-        np.ndarray
-            Potential matrix in atomic orbital basis.
-        """
-        mu = self.calculate_mu()
-    
-        pot = -1.0 * np.einsum('xij,x->ij', mu, exc)
-
-        if self.is_open_shell:
-            return np.stack([pot, pot])
-        return pot
     
     def get_gamma_ao(self, gam0, xi, eps0, clamp, D_ao=None):
         """
@@ -352,121 +248,3 @@ class MOLECULE():
         if F_orth.ndim == 3:
             return np.stack([_gamma_one_spin(F_orth[s]) for s in range(F_orth.shape[0])])
         return _gamma_one_spin(F_orth)
-
-    def print_occ(self, n_print=30):
-        if self.is_open_shell:
-            logger.debug(f"{'MO':>4} | {'Eα (Ha)':>12} | {'occα':>5} | {'Eβ (Ha)':>12} | {'occβ':>5}")
-            logger.debug("-" * 55)
-            nmo = len(self.mf.mo_energy[0])
-            for i in range(min(n_print, nmo)):
-                logger.debug(f"{i+1:4d} | {self.mf.mo_energy[0][i]:12.5f} | "
-                    f"{self.mf.mo_occ[0][i]:5.1f} | "
-                    f"{self.mf.mo_energy[1][i]:12.5f} | "
-                    f"{self.mf.mo_occ[1][i]:5.1f}")
-            return
-        logger.debug(f"{'MO':>4} | {'E (Ha)':>12} | {'occ':>5}")
-        logger.debug("-" * 36)
-        nmo = len(self.mf.mo_energy)
-        for i in range(min(n_print, nmo)):
-            logger.debug(f"{i+1:4d} | {self.mf.mo_energy[i]:12.5f} | {self.mf.mo_occ[i]:5.1f}")
-
-    def _neutral_lumo_index(self):
-        """
-        0-based LUMO index of the neutral molecule (first virtual MO).
-
-        For open-shell (UKS) takes the lower of the α/β first-virtual indices
-        so the logged range covers both spin channels through LUMO+1.
-        """
-        if self.is_open_shell:
-            occ_a = np.asarray(self.occ_neutral[0])
-            occ_b = np.asarray(self.occ_neutral[1])
-            virt_a = np.where(occ_a < 0.5)[0]
-            virt_b = np.where(occ_b < 0.5)[0]
-            if len(virt_a) == 0 and len(virt_b) == 0:
-                return len(occ_a) - 1
-            candidates = []
-            if len(virt_a):
-                candidates.append(int(virt_a[0]))
-            if len(virt_b):
-                candidates.append(int(virt_b[0]))
-            return min(candidates)
-        occ = np.asarray(self.occ_neutral)
-        virt = np.where(occ < 0.5)[0]
-        if len(virt) == 0:
-            return len(occ) - 1
-        return int(virt[0])
-
-    def _setup_core_hole_mo_logging(self):
-        """
-        Log hole occupations for neutral MOs 0 .. LUMO+1 (inclusive).
-
-        Plot selection is separate (``core_hole_watch_indices`` in the input file).
-        """
-        nmo = int(np.asarray(self.C).shape[-1])
-        lumo = self._neutral_lumo_index()
-        max_log = min(lumo + 1, nmo - 1)  # one above LUMO, clipped to last MO
-        self.core_hole_log_indices = list(range(0, max_log + 1))
-        logger.debug(f"Neutral LUMO index={lumo}, logging MO indices 0..{max_log} (inclusive), nmo={nmo}.")
-
-        filepath = getattr(self, 'core_hole_mo_occ_filepath', None)
-        if not filepath:
-            raise ValueError(
-                "molecule.core_hole requires 'mo_occ_filepath' (CSV of time-dependent hole occupations)."
-            )
-
-        open_mo_occ_csv(self, filepath)
-
-    def neutral_mo_density(self, D_ao=None):
-        """Density in the frozen neutral MO basis.
-
-        Closed shell: one matrix, ``C† S D S C``, the total RKS density.
-        Open shell: ``(2, nmo, nmo)``, alpha then beta, each in that spin's
-        neutral orbitals. Off-diagonal entries are coherences between those
-        orbitals. In the orbitals being propagated this matrix is diagonal.
-        """
-        S = self.S
-        if D_ao is None:
-            D_ao = self.D_ao
-
-        def project(D_ao, C):
-            return (C.conj().T @ S) @ D_ao @ (S @ C)
-
-        if self.is_open_shell :
-            return np.stack((
-                project(D_ao[0], self.C[0]),
-                project(D_ao[1], self.C[1]),
-            ))
-        value = project(D_ao, self.C)
-        return value
-
-    def get_mo_occupations(self, current_time):
-        """
-        Hole occupations on the neutral MO basis (Fig. 8 convention).
-
-        Closed-shell (RKS) uses Nascimento / NWChem closed-shell P (0 or 1):
-
-            n_k^e(t) = (1/2) [C_n† S D_AO(t) S C_n]_{kk}
-            h_k(t)   = n_k^neutral/2 - n_k^e(t)
-
-        Open-shell (UKS) sums α+β (each already 0 or 1):
-
-            n_k^e(t) = Σ_σ [C_σ† S D_σ(t) S C_σ]_{kk}
-            h_k(t)   = n_k^{neutral,α+β} - n_k^e(t)
-
-        Positive h_k is loss of electronic density; negative is gain.
-        Singlet DCH is restricted; SCH / two-site holes are UKS.
-
-        All MOs in ``core_hole_log_indices`` (0 through neutral LUMO+1) are written;
-        ``core_hole_watch_indices`` only selects which series are plotted at the end.
-        """
-        D_mo = self.neutral_mo_density()
-        if self.is_open_shell:
-            n_e = D_mo[0].diagonal().real + D_mo[1].diagonal().real
-            n0 = np.asarray(self.occ_neutral[0]) + np.asarray(self.occ_neutral[1])
-        else:
-            # RKS D_AO is the total density (occ 0 or 2). Half of that is
-            # the closed-shell P used by NWChem RT-TDDFT / Nascimento Eq. 2.
-            n_e = 0.5 * D_mo.diagonal().real
-            n0 = 0.5 * np.asarray(self.occ_neutral)
-        values = (n0 - n_e)[self.core_hole_log_indices]
-        update_csv(self.core_hole_mo_occ_filepath, current_time, None, None, None, *values)

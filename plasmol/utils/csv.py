@@ -1,7 +1,6 @@
 # utils/csv.py
 import os
 import csv
-import numpy as np
 import logging
 
 def init_csv(filename, comment, 

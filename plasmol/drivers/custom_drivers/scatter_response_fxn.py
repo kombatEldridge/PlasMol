@@ -5,7 +5,6 @@
 #        https://doi.org/10.1021/jp1043392          #
 # ===================================================
 
-import os
 import copy
 import logging
 import pickle

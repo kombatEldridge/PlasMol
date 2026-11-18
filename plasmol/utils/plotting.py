@@ -223,7 +223,7 @@ def plot_core_hole_mo_occupations(
     """
     Plot time-dependent MO occupations from a core-hole occupation CSV.
 
-    Expects a file written by the core-hole driver / ``molecule.get_mo_occupations``:
+    Expects a file written by ``plasmol.quantum.core_hole.update_mo_occupations``:
     comment lines starting with ``#``, a header row with a timestamp column and
     one column per watched MO (e.g. ``MO index 0``), then numeric data rows.
 

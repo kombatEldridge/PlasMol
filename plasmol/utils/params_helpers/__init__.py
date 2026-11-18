@@ -1,7 +1,6 @@
 """params_helpers: section check/form modules named by has_* gates."""
 from plasmol.utils.params_helpers import (
     has_settings,
-    has_custom,
     has_plasmon,
     has_simulation,
     has_plasmon_source,

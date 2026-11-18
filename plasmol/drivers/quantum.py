@@ -1,12 +1,11 @@
 # drivers/quantum.py
 import math
 import os
-import csv
-import sys
 import logging
 import numpy as np
 
 from plasmol.quantum.geometry import rotate_molecule_geometry
+from plasmol.quantum.core_hole import update_mo_occupations
 from plasmol.quantum.molecule import MOLECULE
 
 from plasmol.quantum.propagators import *
@@ -15,12 +14,10 @@ from plasmol.utils.checkpoint import (
     add_field_e_checkpoint,
     add_core_hole_mo_occ_checkpoint,
     update_checkpoint,
-    init_checkpoint,
-    cleanup_checkpoint,
 )
 
 from plasmol.utils.plotting import plot_e_p_fields, maybe_plot_core_hole_occupations
-from plasmol.utils.csv import init_csv, update_csv, read_field_csv
+from plasmol.utils.csv import init_csv, update_csv
 
 def run(params):
     # Nuclear orientation is fixed before SCF builds the AO matrices.
@@ -79,7 +76,7 @@ def run(params):
                 if params.has_core_hole:
                     # The sudden-hole state before any step: exact 0/1
                     # occupations in the neutral MO basis.
-                    molecule.get_mo_occupations(0.0)
+                    update_mo_occupations(molecule, 0.0)
             if index in report_indices:
                 percent = int(round(index / total_steps * 100))
                 nd = params.time_rounding_decimals
