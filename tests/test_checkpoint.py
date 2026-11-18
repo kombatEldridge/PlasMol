@@ -6,6 +6,10 @@ from types import SimpleNamespace
 import numpy as np
 
 from plasmol.utils.checkpoint import (
+    _get_per_dir_checkpoint,
+    _hidden_path,
+    _visible_path,
+    cleanup_checkpoint,
     init_checkpoint,
     merge_per_direction_checkpoints,
     restore_files_from_checkpoint,
@@ -187,3 +191,83 @@ def test_restore_files_writes_core_hole_csv_and_keeps_checkpoint(tmp_path, monke
         "checkpoint_path",
     }
     assert restored["checkpoint_path"] == archive
+
+
+def test_hidden_path_puts_dot_on_file_name_only():
+    """The hidden sibling keeps the folder, including ./ and absolute paths."""
+    assert _hidden_path("checkpoint.npz") == ".checkpoint.npz"
+    assert _hidden_path(".checkpoint.npz") == ".checkpoint.npz"
+    assert _hidden_path("runs/na2/checkpoint.npz") == os.path.join("runs/na2", ".checkpoint.npz")
+    assert _hidden_path("./checkpoint.npz") == os.path.join(".", ".checkpoint.npz")
+    assert _hidden_path("/abs/dir/checkpoint.npz") == "/abs/dir/.checkpoint.npz"
+    assert _visible_path("runs/na2/.checkpoint.npz") == os.path.join("runs/na2", "checkpoint.npz")
+    assert _visible_path(".checkpoint.npz") == "checkpoint.npz"
+    assert _get_per_dir_checkpoint("checkpoint.npz", "x") == ".checkpoint_x.npz"
+    assert _get_per_dir_checkpoint("runs/na2/final.npz", "z") == os.path.join("runs/na2", ".final_z.npz")
+    assert _get_per_dir_checkpoint("./checkpoint.npz", "y") == os.path.join(".", ".checkpoint_y.npz")
+
+
+def test_checkpoint_in_subfolder_init_update_cleanup(tmp_path, monkeypatch):
+    """A checkpoint path with a folder keeps its hidden and visible files in that folder."""
+    monkeypatch.chdir(tmp_path)
+    out = tmp_path / "runs" / "na2"
+    out.mkdir(parents=True)
+    paths = _write_inputs(tmp_path, "sub")
+    params = _params(tmp_path, paths, "magnus2", "runs/na2/checkpoint.npz")
+
+    init_checkpoint(params)
+    assert (out / ".checkpoint.npz").is_file()
+    assert not (tmp_path / ".runs").exists()
+
+    update_checkpoint(params, _molecule(), 1.0)
+    data = np.load(out / "checkpoint.npz", allow_pickle=True)
+    try:
+        assert float(_item(data["checkpoint_time"])) == 1.0
+    finally:
+        data.close()
+
+    cleanup_checkpoint(params)
+    assert not (out / ".checkpoint.npz").exists()
+    assert not any(name.endswith(".lock") for name in os.listdir(out))
+    assert (out / "checkpoint.npz").is_file()
+
+
+def test_init_checkpoint_rerun_uses_hidden_new_name_without_overwriting(tmp_path, monkeypatch):
+    """A rerun moves to *_new, keeps any earlier *_new, and later updates find the init data."""
+    monkeypatch.chdir(tmp_path)
+    out = tmp_path / "runs"
+    out.mkdir()
+    paths = _write_inputs(tmp_path, "rerun")
+    np.savez(out / ".checkpoint.npz", marker=b"old")
+    np.savez(out / ".checkpoint_new.npz", marker=b"older_rerun")
+
+    params = _params(tmp_path, paths, "magnus2", "runs/checkpoint.npz")
+    init_checkpoint(params)
+    assert params.checkpoint_filepath == os.path.join("runs", "checkpoint_new_new.npz")
+    assert (out / ".checkpoint_new_new.npz").is_file()
+    for name, marker in ((".checkpoint.npz", b"old"), (".checkpoint_new.npz", b"older_rerun")):
+        data = np.load(out / name, allow_pickle=True)
+        try:
+            assert _item(data["marker"]) == marker
+        finally:
+            data.close()
+
+    update_checkpoint(params, _molecule(), 2.0)
+    data = np.load(out / "checkpoint_new_new.npz", allow_pickle=True)
+    try:
+        assert float(_item(data["checkpoint_time"])) == 2.0
+        assert "input_file_content" in data.files
+    finally:
+        data.close()
+
+
+def test_init_checkpoint_unreadable_old_file_raises_without_renaming(tmp_path, monkeypatch):
+    """A corrupt existing hidden checkpoint raises and leaves checkpoint_filepath alone."""
+    monkeypatch.chdir(tmp_path)
+    paths = _write_inputs(tmp_path, "bad")
+    (tmp_path / ".checkpoint.npz").write_bytes(b"not an npz")
+    params = _params(tmp_path, paths, "magnus2", "checkpoint.npz")
+    import pytest
+    with pytest.raises(RuntimeError):
+        init_checkpoint(params)
+    assert params.checkpoint_filepath == "checkpoint.npz"

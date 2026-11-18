@@ -1,4 +1,3 @@
-import sys
 import re
 import json
 import numpy as np
@@ -11,7 +10,6 @@ from argparse import Namespace
 import fcntl
 import time
 from contextlib import contextmanager
-from pathlib import Path
 logger = logging.getLogger("main")
 
 
@@ -25,16 +23,36 @@ def _npz_scalar(value):
     return value
 
 
+def _hidden_path(path: str) -> str:
+    """Return the hidden sibling of path: a dot before the file name only.
+    E.g. "checkpoint.npz" -> ".checkpoint.npz"
+         "runs/na2/checkpoint.npz" -> "runs/na2/.checkpoint.npz"
+    A path whose file name already starts with a dot is returned unchanged.
+    """
+    dir_name, base_name = os.path.split(path)
+    if not base_name.startswith("."):
+        base_name = "." + base_name
+    return os.path.join(dir_name, base_name) if dir_name else base_name
+
+
+def _visible_path(path: str) -> str:
+    """Return path with one leading dot removed from the file name, if present."""
+    dir_name, base_name = os.path.split(path)
+    if base_name.startswith("."):
+        base_name = base_name[1:]
+    return os.path.join(dir_name, base_name) if dir_name else base_name
+
+
 def _get_per_dir_checkpoint(base_checkpoint_filepath: str, direction: str) -> str:
     """Return hidden per-direction checkpoint path for a base name.
     E.g. base="checkpoint.npz", direction="x" -> ".checkpoint_x.npz"
          base="final-checkpoint.npz", direction="z" -> ".final-checkpoint_z.npz"
+         base="runs/na2/checkpoint.npz", direction="x" -> "runs/na2/.checkpoint_x.npz"
     """
     if not base_checkpoint_filepath:
         return None
-    base = base_checkpoint_filepath[1:] if base_checkpoint_filepath.startswith(".") else base_checkpoint_filepath
-    stem, ext = os.path.splitext(base)
-    return f".{stem}_{direction}{ext}"
+    stem, ext = os.path.splitext(_visible_path(base_checkpoint_filepath))
+    return _hidden_path(f"{stem}_{direction}{ext}")
 
 def _build_checkpoint_base(params, for_direction: str = None) -> dict:
     """Build the invariant + pre-populated optional keys for a checkpoint dict.
@@ -242,7 +260,7 @@ def init_checkpoint(params, final_checkpoint_filepath=None):
     else:
         checkpoint_path = params.checkpoint_filepath
 
-    checkpoint_path = "".join([".", checkpoint_path])
+    checkpoint_path = _hidden_path(checkpoint_path)
 
     # Load existing checkpoint
     if os.path.exists(checkpoint_path):
@@ -250,10 +268,15 @@ def init_checkpoint(params, final_checkpoint_filepath=None):
             _ = np.load(checkpoint_path, allow_pickle=True)
         except Exception as e:
             raise RuntimeError(f"Error occurred while checking existing checkpoint: {e}")
-        finally:
-            params.checkpoint_filepath = _get_restored_filepath(params.checkpoint_filepath, restored_text="_new")
-            logger.warning(f"Previous checkpoint file exists, moving new one to {params.checkpoint_filepath}")
-            checkpoint_path = params.checkpoint_filepath
+        # Keep the old checkpoint. Pick a new name that no earlier rerun used,
+        # so a previous *_new.npz is not overwritten.
+        new_filepath = _get_restored_filepath(params.checkpoint_filepath, restored_text="_new")
+        while os.path.exists(_hidden_path(new_filepath)) or os.path.exists(new_filepath):
+            new_filepath = _get_restored_filepath(new_filepath, restored_text="_new")
+        params.checkpoint_filepath = new_filepath
+        logger.warning(f"Previous checkpoint file exists, moving new one to {params.checkpoint_filepath}")
+        # Later updates look for the hidden file, the name with a leading dot.
+        checkpoint_path = _hidden_path(params.checkpoint_filepath)
 
     save_dict = _build_checkpoint_base(params)
 
@@ -297,7 +320,7 @@ def add_field_e_checkpoint(params, field_e_filepath, final_checkpoint_filepath=N
         return
 
     # Non-absorption path: original locked behavior on the (hidden) checkpoint.
-    checkpoint_path = "".join([".", checkpoint_path])
+    checkpoint_path = _hidden_path(checkpoint_path)
 
     # === Locked read-modify-write ===
     with _checkpoint_lock(checkpoint_path):
@@ -368,7 +391,7 @@ def add_core_hole_mo_occ_checkpoint(params, core_hole_mo_occ_filepath, final_che
         )
         return
 
-    checkpoint_path = "".join([".", checkpoint_path])
+    checkpoint_path = _hidden_path(checkpoint_path)
 
     with _checkpoint_lock(checkpoint_path):
         if os.path.exists(checkpoint_path):
@@ -489,7 +512,7 @@ def update_checkpoint(params, molecule, checkpoint_time, final_checkpoint_filepa
         return
 
     # === Original locked path for non-Fourier runs (and any other non-per-dir case) ===
-    checkpoint_path = "".join([".", checkpoint_path])
+    checkpoint_path = _hidden_path(checkpoint_path)
 
     # === Locked read-modify-write (this was the crashing function) ===
     with _checkpoint_lock(checkpoint_path):
@@ -553,8 +576,8 @@ def update_checkpoint(params, molecule, checkpoint_time, final_checkpoint_filepa
         # In case 'allow_pickle=True' is in the save_dict
         save_dict.pop('allow_pickle', None)
             
-        # remove "." at front of temp file name
-        checkpoint_path = checkpoint_path[1:]
+        # Write the visible checkpoint next to the hidden one.
+        checkpoint_path = _visible_path(checkpoint_path)
         save_npz(checkpoint_path, detail="quiet", **save_dict)
 
     time_log_str = f"{'='*20} Updated checkpoint file {checkpoint_path} at time = {checkpoint_time} "
@@ -892,8 +915,8 @@ def merge_per_direction_checkpoints(params, checkpoint_filepath):
             merged[k] = 0.0
 
     # Write hidden + visible (consistent with prior behavior)
-    base = checkpoint_filepath[1:] if checkpoint_filepath.startswith(".") else checkpoint_filepath
-    hidden_path = "." + base
+    base = _visible_path(checkpoint_filepath)
+    hidden_path = _hidden_path(base)
     save_npz(hidden_path, detail="quiet", **merged)
 
     visible_path = base
@@ -920,7 +943,7 @@ def merge_final_checkpoints(params, final_checkpoint_filepath=None):
 def cleanup_checkpoint(params):
     # Regular checkpoint hidden
     if hasattr(params, 'checkpoint_filepath') and params.checkpoint_filepath:
-        checkpoint_path = "".join([".", params.checkpoint_filepath])
+        checkpoint_path = _hidden_path(params.checkpoint_filepath)
         if os.path.isfile(checkpoint_path):
             try:
                 os.remove(checkpoint_path)
@@ -930,7 +953,7 @@ def cleanup_checkpoint(params):
     # Final checkpoint hidden (the combined one)
     final_base = getattr(params, 'final_checkpoint_filepath', None)
     if final_base:
-        final_hidden = "." + (final_base[1:] if final_base.startswith(".") else final_base)
+        final_hidden = _hidden_path(final_base)
         if os.path.isfile(final_hidden):
             try:
                 os.remove(final_hidden)
@@ -949,7 +972,7 @@ def cleanup_checkpoint(params):
     # Regular checkpoint hidden (the combined one) + its per-direction hiddens
     reg_base = getattr(params, 'checkpoint_filepath', None)
     if reg_base:
-        reg_hidden = "." + (reg_base[1:] if reg_base.startswith(".") else reg_base)
+        reg_hidden = _hidden_path(reg_base)
         if os.path.isfile(reg_hidden):
             try:
                 os.remove(reg_hidden)
@@ -964,13 +987,21 @@ def cleanup_checkpoint(params):
                 except Exception:
                     pass
 
-    # Legacy lock files
-    for filename in os.listdir("."):
-        if filename.endswith(".lock"):
-            try:
-                os.remove(filename)
-            except Exception:
-                pass
+    # Lock files sit next to the hidden checkpoints, so look in each checkpoint
+    # folder as well as the working directory.
+    lock_dirs = {"."}
+    for fp in (getattr(params, 'checkpoint_filepath', None), final_base):
+        if fp:
+            lock_dirs.add(os.path.dirname(fp) or ".")
+    for lock_dir in lock_dirs:
+        if not os.path.isdir(lock_dir):
+            continue
+        for filename in os.listdir(lock_dir):
+            if filename.endswith(".lock"):
+                try:
+                    os.remove(os.path.join(lock_dir, filename))
+                except Exception:
+                    pass
 
     # A finished run keeps only the final archive. An early stop keeps the
     # periodic snapshot so it can be resumed. The archive named at resume
