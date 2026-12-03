@@ -74,7 +74,7 @@ custom_drivers
   author = {Brinton King Eldridge},
   title = {PlasMol: Simulating Plasmon-Molecule Interactions},
   url = {https://github.com/kombatEldridge/PlasMol},
-  version = {1.2.0},
+  version = {1.3.0},
   year = {2026}
 }
 ```

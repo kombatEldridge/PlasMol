@@ -6,13 +6,16 @@ from types import SimpleNamespace
 import numpy as np
 
 from plasmol.utils.checkpoint import (
+    final_checkpoint_path,
     _get_per_dir_checkpoint,
     _hidden_path,
     _visible_path,
     cleanup_checkpoint,
     init_checkpoint,
+    log_checkpoint_preamble,
     merge_per_direction_checkpoints,
     restore_files_from_checkpoint,
+    start_checkpointing,
     update_checkpoint,
 )
 from plasmol.utils.csv import init_csv, update_csv
@@ -271,3 +274,81 @@ def test_init_checkpoint_unreadable_old_file_raises_without_renaming(tmp_path, m
     with pytest.raises(RuntimeError):
         init_checkpoint(params)
     assert params.checkpoint_filepath == "checkpoint.npz"
+
+
+def test_final_checkpoint_path_puts_prefix_on_file_name_only():
+    assert final_checkpoint_path("checkpoint.npz") == "final-checkpoint.npz"
+    assert final_checkpoint_path("runs/na2/checkpoint.npz") == os.path.join("runs", "na2", "final-checkpoint.npz")
+    assert final_checkpoint_path("runs/checkpoint_new.npz") == os.path.join("runs", "final-checkpoint_new.npz")
+
+
+def test_init_checkpoint_final_in_subfolder_writes_hidden_final_there(tmp_path, monkeypatch):
+    """The final archive of runs/checkpoint.npz lives in runs/, not in a final-runs/ folder."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "runs").mkdir()
+    paths = _write_inputs(tmp_path, "finalsub")
+    params = _params(tmp_path, paths, "magnus2", "runs/checkpoint.npz")
+    init_checkpoint(params)
+    params.final_checkpoint_filepath = final_checkpoint_path(params.checkpoint_filepath)
+    init_checkpoint(params, params.final_checkpoint_filepath)
+    assert params.final_checkpoint_filepath == os.path.join("runs", "final-checkpoint.npz")
+    assert (tmp_path / "runs" / ".final-checkpoint.npz").is_file()
+    assert not (tmp_path / "final-runs").exists()
+
+
+def test_init_checkpoint_final_rerun_renames_final_not_periodic(tmp_path, monkeypatch):
+    """A leftover hidden final archive renames the final path; the periodic path is untouched."""
+    monkeypatch.chdir(tmp_path)
+    paths = _write_inputs(tmp_path, "finalrerun")
+    np.savez(tmp_path / ".final-checkpoint.npz", marker=b"old_final")
+    params = _params(tmp_path, paths, "magnus2", "checkpoint.npz")
+    init_checkpoint(params)
+    assert params.checkpoint_filepath == "checkpoint.npz"
+    params.final_checkpoint_filepath = final_checkpoint_path(params.checkpoint_filepath)
+    init_checkpoint(params, params.final_checkpoint_filepath)
+    assert params.checkpoint_filepath == "checkpoint.npz"
+    assert params.final_checkpoint_filepath == "final-checkpoint_new.npz"
+    assert (tmp_path / ".checkpoint.npz").is_file()
+    assert (tmp_path / ".final-checkpoint_new.npz").is_file()
+    data = np.load(tmp_path / ".final-checkpoint.npz", allow_pickle=True)
+    try:
+        assert _item(data["marker"]) == b"old_final"
+    finally:
+        data.close()
+
+
+def test_checkpoint_preamble_names_final_archive_in_same_folder(caplog):
+    import logging
+    params = SimpleNamespace(
+        checkpoint_frequency_steps=10,
+        checkpoint_frequency_time=None,
+        dt=0.1,
+        checkpoint_filepath=os.path.join("runs", "na2", "checkpoint.npz"),
+    )
+    with caplog.at_level(logging.INFO, logger="main"):
+        log_checkpoint_preamble(params)
+    text = caplog.text
+    assert os.path.join("runs", "na2", "final-checkpoint.npz") in text
+    assert "final-runs" not in text
+
+
+def test_start_checkpointing_rerun_logs_renamed_paths(tmp_path, monkeypatch, caplog):
+    """On a rerun the preamble names the *_new archives that are actually written, not the old ones."""
+    import logging
+    monkeypatch.chdir(tmp_path)
+    paths = _write_inputs(tmp_path, "rerunlog")
+    np.savez(tmp_path / ".checkpoint.npz", marker=b"old")
+    np.savez(tmp_path / ".final-checkpoint.npz", marker=b"old_final")
+    params = _params(tmp_path, paths, "magnus2", "checkpoint.npz")
+    params.checkpoint_frequency_steps = 10
+    params.checkpoint_frequency_time = None
+    params.dt = 0.1
+    with caplog.at_level(logging.INFO, logger="main"):
+        start_checkpointing(params)
+    assert params.checkpoint_filepath == "checkpoint_new.npz"
+    assert params.final_checkpoint_filepath == "final-checkpoint_new.npz"
+    info = [r.getMessage() for r in caplog.records if r.levelno == logging.INFO]
+    snapshot_line = next(m for m in info if m.startswith("Will write a snapshot"))
+    final_line = next(m for m in info if m.startswith("A final archive is written"))
+    assert snapshot_line.endswith("to checkpoint_new.npz.")
+    assert "to final-checkpoint_new.npz at the end" in final_line

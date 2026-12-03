@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from plasmol.drivers.quantum import run as run_quantum
-from plasmol.utils.checkpoint import init_checkpoint, restore_files_from_checkpoint
+from plasmol.utils.checkpoint import final_checkpoint_path, init_checkpoint, restore_files_from_checkpoint
 from plasmol.utils.csv import init_csv, read_field_csv, update_csv
 from plasmol.utils.params import PARAMS
 
@@ -18,7 +18,17 @@ T_FULL = 4.0
 T_HALF = 2.0
 
 
-def _cfg(*, t_end, checkpoint=False):
+_PULSE = {
+    "type": "pulse",
+    "intensity": 0.01,
+    "peak_time": 1.5,
+    "width_steps": 2,
+    "component": "z",
+    "additional_parameters": {"wavelength": 0.3},
+}
+
+
+def _cfg(*, t_end, checkpoint=False, propagator="rk4", source=None):
     cfg = {
         "settings": {"dt": DT, "t_end": t_end},
         "molecule": {
@@ -46,6 +56,9 @@ def _cfg(*, t_end, checkpoint=False):
             "spectra_e_vs_p_filepath": "output.png",
         },
     }
+    cfg["molecule"]["propagator"] = {"type": propagator}
+    if source is not None:
+        cfg["molecule"]["source"] = dict(source)
     if checkpoint:
         cfg["files"]["checkpoint"] = {
             "filepath": "checkpoint.npz",
@@ -70,7 +83,7 @@ def _arm_checkpointing(params):
         )
     init_checkpoint(params)
     params.checkpoint_written_after_init = False
-    params.final_checkpoint_filepath = f"final-{params.checkpoint_filepath}"
+    params.final_checkpoint_filepath = final_checkpoint_path(params.checkpoint_filepath)
     init_checkpoint(params, params.final_checkpoint_filepath)
     params.final_checkpoint_written_after_init = False
 
@@ -95,13 +108,20 @@ def _load_p(directory):
     )
 
 
-def test_split_checkpoint_resume_matches_full_response(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "propagator, source",
+    [("rk4", None), ("magnus2", _PULSE), ("rk4", _PULSE), ("rk4_bm", _PULSE)],
+    ids=["rk4-kick", "magnus2-pulse", "rk4-pulse", "rk4_bm-pulse"],
+)
+def test_split_checkpoint_resume_matches_full_response(tmp_path, monkeypatch, propagator, source):
     """
     1) Full RT-TDDFT to t_end.
     2) Same input stopped at t_end/2 with checkpointing (interrupted-run stand-in).
     3) Resume from (2) to the original t_end.
 
     Concatenating (2) with the new tail of (3) must reproduce (1)'s dipole.
+    The pulse cases are still on at the split, so the field inside the step
+    and Magnus's stored Fock must both carry over the resume.
     """
     monkeypatch.setattr(
         "plasmol.drivers.quantum.plot_e_p_fields", lambda *a, **k: None
@@ -111,8 +131,8 @@ def test_split_checkpoint_resume_matches_full_response(tmp_path, monkeypatch):
     half_dir = tmp_path / "half"
     resume_dir = tmp_path / "resume"
 
-    full_json = _write_input(full_dir, _cfg(t_end=T_FULL, checkpoint=False))
-    half_json = _write_input(half_dir, _cfg(t_end=T_HALF, checkpoint=True))
+    full_json = _write_input(full_dir, _cfg(t_end=T_FULL, checkpoint=False, propagator=propagator, source=source))
+    half_json = _write_input(half_dir, _cfg(t_end=T_HALF, checkpoint=True, propagator=propagator, source=source))
 
     _run_quantum(full_dir, full_json, monkeypatch)
     _run_quantum(half_dir, half_json, monkeypatch)
@@ -158,6 +178,14 @@ def test_split_checkpoint_resume_matches_full_response(tmp_path, monkeypatch):
     # Half-run prefix must be a real (non-trivial) piece of the full dipole.
     assert np.linalg.norm(z1) > 0
     assert np.linalg.norm(z2) > 0
+
+    # The restored incident field already held every sample of the half run.
+    # Resume must not append those samples again.
+    e1 = read_field_csv(str(full_dir / "field_e.csv"))
+    e3 = read_field_csv(str(resume_dir / "field_e.csv"))
+    np.testing.assert_allclose(e3[0], e1[0], atol=1e-12)
+    assert len(e3[0]) == len(set(e3[0]))
+    np.testing.assert_allclose(np.column_stack(e3[1:]), np.column_stack(e1[1:]), atol=1e-15)
 
 
 def _patch_plots(monkeypatch):
@@ -257,6 +285,11 @@ def test_absorption_resume_uses_that_direction_checkpoint_time(tmp_path, monkeyp
     is times[2], so the +1 index appends incident rows at 1.5 and 2.0 only.
     Samples with current_time <= 1.0 are skipped; the one propagation is at
     t=1.5 and its dipole is stamped at times[4] = 2.0. There is no dipole at 1.5.
+
+    The files start as a restored checkpoint leaves them: the incident field
+    already holds every sample (plus a block repeated by an earlier resume),
+    and the dipole CSV has a row past the checkpointed state. Resume trims
+    both, so every timestamp appears once.
     """
     _patch_plots(monkeypatch)
     directory = tmp_path / "abs_clock"
@@ -274,8 +307,12 @@ def test_absorption_resume_uses_that_direction_checkpoint_time(tmp_path, monkeyp
         [5.0, 14.0, 24.0],
     ])
     sentinel = np.array([4.0, 5.0, 6.0])
-    pre_e = [(0.0, 100.0, 0.0, 0.0), (0.5, 101.0, 0.0, 0.0), (1.0, 102.0, 0.0, 0.0)]
-    pre_p = [(0.0, 1.0, 0.0, 0.0), (0.5, 2.0, 0.0, 0.0), (1.0, 3.0, 0.0, 0.0)]
+    pre_e = [(0.0, 100.0, 0.0, 0.0), (0.5, 101.0, 0.0, 0.0), (1.0, 102.0, 0.0, 0.0),
+             (1.5, 103.0, 0.0, 0.0), (2.0, 104.0, 0.0, 0.0),
+             (0.5, 201.0, 0.0, 0.0), (1.0, 202.0, 0.0, 0.0),
+             (1.5, 203.0, 0.0, 0.0), (2.0, 204.0, 0.0, 0.0)]
+    pre_p = [(0.0, 1.0, 0.0, 0.0), (0.5, 2.0, 0.0, 0.0), (1.0, 3.0, 0.0, 0.0),
+             (2.0, 9.0, 0.0, 0.0)]
 
     init_csv("field_e.csv", "Electric Field intensity in atomic units")
     init_csv("field_p.csv", "Molecule's Polarizability Field intensity in atomic units")

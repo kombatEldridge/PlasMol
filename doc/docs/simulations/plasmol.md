@@ -29,7 +29,7 @@ Do **not** set both `plasmon.source` and `molecule.source`.
 ## Theory
 
 - [Theory & Methodology](../methodology.md)
-- [Quasistatic model](../methodology/quasistatic_model.md)
+- [Quasistatic model](../quasistatic_model.md)
 
 ## Template
 
@@ -37,7 +37,7 @@ Copy and edit:
 
 ```bash
 cp templates/template-plasmol.json my_run.json
-python -m plasmol.main -f my_run.json -vv -l run.log
+python -m plasmol.main my_run.json -vv -l run.log
 ```
 
 Source (repo path): `templates/template-plasmol.json`

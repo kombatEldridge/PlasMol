@@ -7,6 +7,7 @@ from pyscf import dft
 
 from plasmol.quantum.propagation import propagation
 from plasmol.quantum.propagators.rk4 import propagate as propagate_rk4
+from plasmol.quantum.propagators.rk4_bm import propagate as propagate_rk4_bm
 from plasmol.quantum.propagators.step import propagate as propagate_step
 from plasmol.quantum.propagators.magnus2 import propagate as propagate_magnus2
 
@@ -151,10 +152,11 @@ def test_rk4_uks_single_step_shapes_preserved(h_atom_molecule):
     assert np.asarray(m.mf.mo_coeff).shape == (2, nao, m.mf.mo_coeff[0].shape[1])
     assert m.F_orth.shape == (2, nao, nao)
 
-def test_rk4_uks_preserves_alpha_electron_count(h_atom_molecule):
+def test_rk4_bm_uks_preserves_alpha_electron_count(h_atom_molecule):
+    """The commutator-free step is unitary. Classical rk4 is not, so this is rk4_bm."""
     m = h_atom_molecule
     S = m.mf.get_ovlp()
-    propagate_rk4(dt=m.dt, molecule=m, exc=_zero_field())
+    propagate_rk4_bm(dt=m.dt, molecule=m, exc=_zero_field())
     assert np.isclose(np.trace(m.D_ao[0] @ S).real, 1.0, atol=1e-6)
     assert np.isclose(np.trace(m.D_ao[1] @ S).real, 0.0, atol=1e-6)
 
@@ -227,7 +229,7 @@ def test_magnus2_retries_a_failed_step_as_two_half_steps(monkeypatch):
 
     seen = []
 
-    def fake(molecule_max_iterations, dt, molecule_pc_convergence, molecule, exc, failure_level):
+    def fake(molecule_max_iterations, dt, molecule_pc_convergence, molecule, exc, exc_end, failure_level):
         seen.append((
             dt,
             np.array(molecule.mf.mo_coeff, copy=True),
@@ -255,7 +257,7 @@ def test_magnus2_half_step_failure_is_not_split_again(monkeypatch):
 
     calls = []
 
-    def fake(molecule_max_iterations, dt, molecule_pc_convergence, molecule, exc, failure_level):
+    def fake(molecule_max_iterations, dt, molecule_pc_convergence, molecule, exc, exc_end, failure_level):
         calls.append((dt, failure_level))
         raise mag.MagnusNotConverged("Failed to converge within 200 iterations")
 
@@ -269,7 +271,7 @@ def test_magnus2_does_not_split_a_converged_step(monkeypatch):
 
     calls = []
 
-    def fake(molecule_max_iterations, dt, molecule_pc_convergence, molecule, exc, failure_level):
+    def fake(molecule_max_iterations, dt, molecule_pc_convergence, molecule, exc, exc_end, failure_level):
         calls.append(dt)
 
     monkeypatch.setattr(mag, "_propagate_interval", fake)

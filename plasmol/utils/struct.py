@@ -64,8 +64,8 @@ param_defs = [
     ('molecule_xc', ['molecule', 'xc'], False, 'has_molecule', None, 'molecule', str, "Exchange-correlation functional", None),
     ('molecule_lrc_parameter', ['molecule', 'lrc_parameter'], False, 'has_molecule', None, 'molecule', (float, str), "Long-range correction parameter (mu/omega) for RSH functionals", "a.u."),
     ('molecule_propagator_str', ['molecule', 'propagator', "type"], False, 'has_molecule', 'magnus2', 'molecule', str, "Time-propagation algorithm", None),
-    ('molecule_pc_convergence', ['molecule', 'propagator', "pc_convergence"], False, 'has_molecule', 1e-12, 'molecule', (int, float), "Predictor-corrector convergence threshold (Magnus2 and RK4)", "a.u."),
-    ('molecule_max_iterations', ['molecule', 'propagator', "max_iterations"], False, 'has_molecule', 200, 'molecule', int, "Maximum predictor-corrector iterations (Magnus2 and RK4)", None),
+    ('molecule_pc_convergence', ['molecule', 'propagator', "pc_convergence"], False, 'has_molecule', 1e-12, 'molecule', (int, float), "Predictor-corrector convergence threshold (magnus2 and rk4_bm)", "a.u."),
+    ('molecule_max_iterations', ['molecule', 'propagator', "max_iterations"], False, 'has_molecule', 200, 'molecule', int, "Maximum predictor-corrector iterations (magnus2 and rk4_bm)", None),
     ('molecule_hermiticity_tolerance', ['molecule', 'hermiticity_tolerance'], False, 'has_molecule', 1e-12, 'molecule', (int, float), "Tolerance for checking Hermitian matrices", "a.u."),
     
     # Source params (molecule section)
@@ -87,11 +87,12 @@ param_defs = [
 
     # Sudden core-hole (SCH / DCH) — production on quantum / absorption / plasmol
     ('core_hole_dict', ['molecule', 'core_hole'], True, "has_core_hole", None, 'molecule', dict, "Sudden SCH/DCH subsection: MO indices to ionize and occupation logging", None),
-    ('mo_removal_index_dict', ['molecule', 'core_hole', 'mo_removal_index_dict'], False, 'has_core_hole', None, 'molecule', dict, "Dictionary mapping 0-based MO indices to the number of electrons to remove (1 or 2). The core_hole driver uses the keys as MOs to survey and ignores the electron counts.", None),
+    ('mo_removal_index_dict', ['molecule', 'core_hole', 'mo_removal_index_dict'], False, 'has_core_hole', None, 'molecule', dict, "Dictionary mapping 0-based MO indices to the electrons to remove: 1 (the α electron), 2 (α and β), a spin label \"alpha\"/\"a\" or \"beta\"/\"b\", or a list of labels such as [\"alpha\", \"beta\"]. The core_hole driver uses the keys as MOs to survey and ignores the values.", None),
     ('core_hole_watch_indices', ['molecule', 'core_hole', 'watch_indices'], False, 'has_core_hole', None, 'molecule', list, "List of 0-based MO indices to include in the final hole-occupation plot. Logging always covers MOs 0 through neutral LUMO+1; omit or null to plot all logged MOs.", None),
     ('core_hole_mo_occ_filepath', ['molecule', 'core_hole', 'mo_occ_filepath'], False, 'has_core_hole', None, 'molecule', str, "Path to the CSV of time-dependent hole occupations", None),
     ('core_hole_filter_by_amplitude', ['molecule', 'core_hole', 'filter_by_amplitude'], False, 'has_core_hole', False, 'molecule', bool, "If true, plot_core_hole_mo_occupations keeps only MOs with peak-to-peak amplitude > amplitude_threshold", None),
     ('core_hole_amplitude_threshold', ['molecule', 'core_hole', 'amplitude_threshold'], False, 'has_core_hole', 0.2, 'molecule', (int, float), "Peak-to-peak hole-occupation amplitude cutoff when filter_by_amplitude is true", None),
+    ('core_hole_initial_state', ['molecule', 'core_hole', 'initial_state'], False, 'has_core_hole', "sudden", 'molecule', str, "Initial core-hole state: \"sudden\" (neutral MOs with the listed spin orbitals emptied, no re-SCF; default) or \"relaxed\" (MOM/Delta-SCF re-optimization of the ion with the same spin orbitals kept empty)", None),
 
     # Checkpointing params
     ('checkpoint_dict', ['files', 'checkpoint'], True, "has_checkpoint", None, None, dict, None, None),

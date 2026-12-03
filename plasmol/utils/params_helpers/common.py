@@ -1,9 +1,11 @@
 """Shared utilities for params_helpers (not a has_* section gate)."""
 import math
+import re
 import logging
 from pathlib import Path
 
 import numpy as np
+from pyscf.data.elements import ELEMENTS
 from pyscf.dft import libxc
 
 logger = logging.getLogger("main")
@@ -182,12 +184,131 @@ def resolve_geometry_path(params, geometry: str) -> Path:
     return path
 
 
+_XYZ_SEPARATORS = re.compile(r"[,\s]+")
+
+
+def _xyz_tokens(line):
+    return [token for token in _XYZ_SEPARATORS.split(line.strip()) if token]
+
+
+def _xyz_atom(line):
+    """``{"atom", "coord"}`` for an atom line, or None if the line is not one.
+
+    An atom line is an element symbol (or atomic number) and three numbers,
+    separated by spaces, tabs, or commas. Extra columns after z are ignored.
+    """
+    tokens = _xyz_tokens(line)
+    if len(tokens) < 4:
+        return None
+    symbol = tokens[0]
+    try:
+        coord = [float(x) for x in tokens[1:4]]
+    except ValueError:
+        return None
+    if not all(math.isfinite(x) for x in coord):
+        return None
+    if symbol.isdigit():
+        z = int(symbol)
+        if not 1 <= z < len(ELEMENTS):
+            return None
+        symbol = ELEMENTS[z]
+    elif not symbol[0].isalpha():
+        return None
+    return {"atom": symbol, "coord": coord}
+
+
+def _xyz_count(line):
+    tokens = _xyz_tokens(line)
+    if len(tokens) == 1 and tokens[0].isdigit():
+        return int(tokens[0])
+    return None
+
+
+def parse_xyz(path):
+    """Read the atoms of an XYZ file as ``[{"atom": str, "coord": [x, y, z]}, ...]``.
+
+    Accepted layouts:
+
+    - Standard XYZ: the atom count, a comment line (may be blank or look like
+      anything), then that many atom lines. Only the first frame is read.
+    - A header of non-atom lines (a name, an atom count, blank lines, in any
+      order) followed by the atom lines, e.g. ``Na`` / ``1`` / blank / atoms.
+    - Atom lines only, with no header.
+
+    An atom line is an element symbol or atomic number and x, y, z, separated
+    by spaces, tabs, or commas. Raises ``ValueError`` naming the file and line
+    when a line in the atom block cannot be read or the count does not match.
+    """
+    with open(path) as f:
+        lines = [line.rstrip("\r\n") for line in f]
+    numbered = [(n, line) for n, line in enumerate(lines, start=1) if line.strip()]
+    if not numbered:
+        raise ValueError(f"XYZ file '{path}' is empty.")
+
+    first_n, first_line = numbered[0]
+    declared = _xyz_count(first_line)
+    if declared is not None:
+        if declared == 0:
+            raise ValueError(f"XYZ file '{path}' declares 0 atoms on line {first_n}.")
+        # Standard XYZ: the raw line after the count is the comment, even if blank.
+        after = [(n, line) for n, line in enumerate(lines, start=1) if n > first_n + 1 and line.strip()]
+        atoms = []
+        for n, line in after[:declared]:
+            atom = _xyz_atom(line)
+            if atom is None:
+                raise ValueError(
+                    f"XYZ file '{path}', line {n}: expected 'element x y z', got {line.strip()!r}."
+                )
+            atoms.append(atom)
+        if len(atoms) < declared:
+            # The count may be followed directly by the atoms, with no comment line.
+            comment_atom = _xyz_atom(lines[first_n]) if first_n < len(lines) else None
+            if comment_atom is None or len(atoms) != declared - 1:
+                raise ValueError(
+                    f"XYZ file '{path}' declares {declared} atoms on line {first_n} "
+                    f"but {len(atoms)} atom lines follow the comment line."
+                )
+            atoms.insert(0, comment_atom)
+        elif len(after) > declared:
+            logger.warning(
+                f"XYZ file '{path}': read the {declared} atoms declared on line {first_n}; "
+                f"lines from {after[declared][0]} on are ignored."
+            )
+        return atoms
+
+    # Header of non-atom lines, then the atoms.
+    header_count = None
+    atom_lines = []
+    for n, line in numbered:
+        atom = _xyz_atom(line)
+        if atom is not None:
+            atom_lines.append(atom)
+            continue
+        if atom_lines:
+            raise ValueError(
+                f"XYZ file '{path}', line {n}: expected 'element x y z', got {line.strip()!r}."
+            )
+        count = _xyz_count(line)
+        if count is not None:
+            if header_count is not None:
+                raise ValueError(f"XYZ file '{path}', line {n}: a second atom count in the header.")
+            header_count = count
+
+    if not atom_lines:
+        raise ValueError(f"XYZ file '{path}' has no atom lines ('element x y z').")
+    if header_count is not None and header_count != len(atom_lines):
+        raise ValueError(
+            f"XYZ file '{path}' declares {header_count} atoms but has {len(atom_lines)} atom lines."
+        )
+    return atom_lines
+
+
 def construct_geometry(params, geometry, units):
     """
     Post-process molecule geometry:
     - Accepts either:
         1. List of dicts: [{"atom": "O", "coord": [x,y,z]}, ...]
-        2. String path to a .xyz file
+        2. String path to a .xyz file (see ``parse_xyz`` for the layouts read)
     - Validates input
     - Converts to Bohr units
     - Builds the exact coords string expected by the simulator
@@ -197,45 +318,7 @@ def construct_geometry(params, geometry, units):
 
     if isinstance(geometry, str):
         path = params._resolve_geometry_path(geometry)
-
-        # Parse XYZ file
-        with open(path) as f:
-            lines = [line.strip() for line in f if line.strip()]
-
-        # First line: total number of atoms (optional)
-        # Second line: molecule name or comment (optional)
-        # All other lines: element symbol or atomic number, x, y, and z coordinates, separated by spaces, tabs, or commas
-        start_line = None
-        num_atoms = None
-        for current_line, line in enumerate(lines):
-            items = line.split()
-            if len(items) < 4:
-                if len(items) == 1 and items[0].isdigit():
-                    num_atoms = int(items[0])
-                continue
-            else:
-                for item in items:
-                    item = item.replace('.', '').replace(',', '')
-                    if not item.isdigit():
-                        continue
-                start_line = current_line
-
-        if start_line is None:
-            raise ValueError("Invalid XYZ file format: no valid atom lines found.")
-        if num_atoms is None:
-            num_atoms = 0
-            for i in range(start_line, len(lines)):
-                items = lines[i].split()
-                if len(items) == 4:
-                    num_atoms += 1
-
-        geometry = []
-        for i in range(2, 2 + num_atoms):
-            parts = lines[i].split()
-            atom = parts[0]
-            coord = [float(x) for x in parts[1:4]]
-            geometry.append({"atom": atom, "coord": coord})
-
+        geometry = parse_xyz(path)
         params.geometry_xyz_filepath = path
 
     if not isinstance(geometry, list):

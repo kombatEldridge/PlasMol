@@ -22,7 +22,7 @@ Sudden SCH/DCH is `molecule.core_hole` on a [quantum](quantum.md), [absorption](
 | Section | Role |
 | --------- | ------ |
 | `settings.driver` | `"core_hole"` (no extra keys) |
-| `molecule` | Neutral geometry, basis, xc |
+| `molecule` | Parent molecule: geometry, basis, xc, and the charge and spin **before** any hole (neutral Na is charge 0, spin 1) |
 | `molecule.core_hole.mo_removal_index_dict` | MOs to survey (electron counts ignored) |
 
 ## Typical outputs
@@ -42,7 +42,7 @@ Copy and edit:
 
 ```bash
 cp templates/template-core_hole.json my_run.json
-python -m plasmol.main -f my_run.json -vv -l run.log
+python -m plasmol.main my_run.json -vv -l run.log
 ```
 
 Source (repo path): `templates/template-core_hole.json`

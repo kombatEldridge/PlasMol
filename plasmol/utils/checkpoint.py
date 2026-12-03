@@ -7,9 +7,6 @@ import os
 from plasmol.utils.csv import read_field_csv, init_csv
 from plasmol.utils.npz import save_npz, _help_for, _unpack_lines
 from argparse import Namespace
-import fcntl
-import time
-from contextlib import contextmanager
 logger = logging.getLogger("main")
 
 
@@ -168,41 +165,6 @@ def _embed_core_hole_mo_occ_content(save_dict, params, required=False):
             logger.debug(msg)
 
 
-@contextmanager
-def _checkpoint_lock(checkpoint_path: str, timeout: float = 45.0):
-    """Exclusive file lock + atomic write protection for the checkpoint .npz.
-    Prevents race conditions when multiple Fourier directions (x/y/z)
-    call init/add/update simultaneously on macOS/Linux.
-    """
-    if not checkpoint_path:
-        yield
-        return
-
-    lock_path = str(checkpoint_path) + ".lock"
-    os.makedirs(os.path.dirname(lock_path) or ".", exist_ok=True)
-
-    lock_fd = None
-    start = time.time()
-    try:
-        lock_fd = open(lock_path, "w")
-        while True:
-            try:
-                fcntl.flock(lock_fd.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except BlockingIOError:
-                if time.time() - start > timeout:
-                    raise TimeoutError(f"Could not acquire checkpoint lock after {timeout}s")
-                time.sleep(0.05)
-        yield
-    finally:
-        if lock_fd:
-            try:
-                fcntl.flock(lock_fd.fileno(), fcntl.LOCK_UN)
-            except:
-                pass
-            lock_fd.close()
-
-
 def _get_restored_filepath(original_path, include_dir=True, restored_text="_restored"):
     """Append '_restored' to the filename (before the extension)."""
     if not original_path:
@@ -215,6 +177,16 @@ def _get_restored_filepath(original_path, include_dir=True, restored_text="_rest
     return os.path.join(dir_name, restored_name) if dir_name and include_dir else restored_name
 
 
+def final_checkpoint_path(path: str) -> str:
+    """Path of the final archive for a periodic checkpoint path: ``final-`` on the file name only.
+    E.g. "checkpoint.npz" -> "final-checkpoint.npz"
+         "runs/na2/checkpoint.npz" -> "runs/na2/final-checkpoint.npz"
+    """
+    dir_name, base_name = os.path.split(str(path))
+    base_name = "final-" + base_name
+    return os.path.join(dir_name, base_name) if dir_name else base_name
+
+
 def log_checkpoint_preamble(params):
     """One-time job-start banner: interval, keys, and how to unpack."""
     n_steps = int(params.checkpoint_frequency_steps)
@@ -222,7 +194,7 @@ def log_checkpoint_preamble(params):
     if interval_au is None:
         interval_au = n_steps * params.dt
     path = params.checkpoint_filepath
-    final_path = f"final-{path}"
+    final_path = getattr(params, "final_checkpoint_filepath", None) or final_checkpoint_path(path)
     step_word = "time step" if n_steps == 1 else "time steps"
     logger.info("Checkpointing enabled.")
     logger.info(
@@ -237,16 +209,30 @@ def log_checkpoint_preamble(params):
 
     key_names = sorted(REQUIRED_CHECKPOINT_KEYS | OPTIONAL_KEYS)
     width = min(max((len(k) for k in key_names), default=8), 28)
-    logger.info("Checkpoint archive keys:")
+    logger.debug("Checkpoint archive keys:")
     for name in key_names:
         meaning = _help_for(name)
         if meaning:
-            logger.info(f"  {name:<{width}}  {meaning}")
+            logger.debug(f"  {name:<{width}}  {meaning}")
         else:
-            logger.info(f"  {name}")
+            logger.debug(f"  {name}")
     logger.info("Unpack a snapshot with:")
     for line in _unpack_lines(path, key_names, needs_pickle=True):
         logger.info(f"  {line}")
+
+
+def start_checkpointing(params):
+    """Initialize the periodic and final archives, then log the preamble.
+
+    The preamble is logged after both inits, so on a rerun it names the
+    renamed (*_new) paths that will actually be written.
+    """
+    init_checkpoint(params)
+    params.checkpoint_written_after_init = False
+    params.final_checkpoint_filepath = final_checkpoint_path(params.checkpoint_filepath)
+    init_checkpoint(params, params.final_checkpoint_filepath)
+    params.final_checkpoint_written_after_init = False
+    log_checkpoint_preamble(params)
 
 
 def init_checkpoint(params, final_checkpoint_filepath=None):
@@ -255,12 +241,10 @@ def init_checkpoint(params, final_checkpoint_filepath=None):
     Creates the .npz with params_dict, input_file_path, input_file_content,
     is_absorption, and all optional keys pre-initialized to None.
     """
-    if final_checkpoint_filepath:
-        checkpoint_path = final_checkpoint_filepath
-    else:
-        checkpoint_path = params.checkpoint_filepath
+    is_final = bool(final_checkpoint_filepath)
+    target_path = final_checkpoint_filepath if is_final else params.checkpoint_filepath
 
-    checkpoint_path = _hidden_path(checkpoint_path)
+    checkpoint_path = _hidden_path(target_path)
 
     # Load existing checkpoint
     if os.path.exists(checkpoint_path):
@@ -269,19 +253,22 @@ def init_checkpoint(params, final_checkpoint_filepath=None):
         except Exception as e:
             raise RuntimeError(f"Error occurred while checking existing checkpoint: {e}")
         # Keep the old checkpoint. Pick a new name that no earlier rerun used,
-        # so a previous *_new.npz is not overwritten.
-        new_filepath = _get_restored_filepath(params.checkpoint_filepath, restored_text="_new")
+        # so a previous *_new.npz is not overwritten. Rename the archive being
+        # initialized (periodic or final), not always the periodic one.
+        new_filepath = _get_restored_filepath(target_path, restored_text="_new")
         while os.path.exists(_hidden_path(new_filepath)) or os.path.exists(new_filepath):
             new_filepath = _get_restored_filepath(new_filepath, restored_text="_new")
-        params.checkpoint_filepath = new_filepath
-        logger.warning(f"Previous checkpoint file exists, moving new one to {params.checkpoint_filepath}")
+        if is_final:
+            params.final_checkpoint_filepath = new_filepath
+        else:
+            params.checkpoint_filepath = new_filepath
+        logger.warning(f"Previous checkpoint file exists, moving new one to {new_filepath}")
         # Later updates look for the hidden file, the name with a leading dot.
-        checkpoint_path = _hidden_path(params.checkpoint_filepath)
+        checkpoint_path = _hidden_path(new_filepath)
 
     save_dict = _build_checkpoint_base(params)
 
-    with _checkpoint_lock(checkpoint_path):
-        save_npz(checkpoint_path, detail="quiet", **save_dict)
+    save_npz(checkpoint_path, detail="quiet", **save_dict)
 
     logger.debug(f"Initialized checkpoint to {checkpoint_path}")
 
@@ -289,8 +276,8 @@ def init_checkpoint(params, final_checkpoint_filepath=None):
 def add_field_e_checkpoint(params, field_e_filepath, final_checkpoint_filepath=None):
     """
     Add the electric field content to the checkpoint.
-    For Fourier final checkpoints, each direction writes its own hidden per-dir file
-    (no locking) so the parent can merge later without races.
+    For Fourier checkpoints, each direction writes its own hidden per-dir file
+    so the parent can merge later without races.
     """
     if final_checkpoint_filepath:
         checkpoint_path = final_checkpoint_filepath
@@ -300,7 +287,7 @@ def add_field_e_checkpoint(params, field_e_filepath, final_checkpoint_filepath=N
     is_absorption = getattr(params, 'has_absorption', False) or bool(getattr(params, 'molecule_source_component', None))
     dir_component = getattr(params, 'molecule_source_component', None) if is_absorption else None
 
-    # Per-direction hidden checkpoint (Fourier only): write directly to own file, no lock.
+    # Per-direction hidden checkpoint (Fourier only): write directly to its own file.
     # This covers both the regular checkpoint path and the final-checkpoint path.
     if dir_component:
         if final_checkpoint_filepath:
@@ -319,28 +306,26 @@ def add_field_e_checkpoint(params, field_e_filepath, final_checkpoint_filepath=N
         logger.debug(f"Wrote per-direction field_e {kind} checkpoint for {dir_component}: {per_path}")
         return
 
-    # Non-absorption path: original locked behavior on the (hidden) checkpoint.
+    # Non-absorption path: read-modify-write the hidden checkpoint.
     checkpoint_path = _hidden_path(checkpoint_path)
 
-    # === Locked read-modify-write ===
-    with _checkpoint_lock(checkpoint_path):
-        if os.path.exists(checkpoint_path):
-            loaded = np.load(checkpoint_path, allow_pickle=True)
-            save_dict = {key: loaded[key] for key in loaded.files}
-            loaded.close()
-        else:
-            raise FileNotFoundError("Checkpoint file not found during update")
-        
-        is_absorption = save_dict["is_absorption"] if "is_absorption" in save_dict else save_dict.get("is_fourier", False)
-        dir_component = getattr(params, 'molecule_source_component') if is_absorption else None
-        suffix = f"_{dir_component}" if is_absorption and dir_component else ""
+    if os.path.exists(checkpoint_path):
+        loaded = np.load(checkpoint_path, allow_pickle=True)
+        save_dict = {key: loaded[key] for key in loaded.files}
+        loaded.close()
+    else:
+        raise FileNotFoundError("Checkpoint file not found during update")
 
-        with open(field_e_filepath, "rb") as f:
-            save_dict[f"field_e{suffix}_content"] = f.read()
-    
-        # In case 'allow_pickle=True' is in the save_dict
-        save_dict.pop('allow_pickle', None)
-        save_npz(checkpoint_path, detail="quiet", **save_dict)
+    is_absorption = save_dict["is_absorption"] if "is_absorption" in save_dict else save_dict.get("is_fourier", False)
+    dir_component = getattr(params, 'molecule_source_component') if is_absorption else None
+    suffix = f"_{dir_component}" if is_absorption and dir_component else ""
+
+    with open(field_e_filepath, "rb") as f:
+        save_dict[f"field_e{suffix}_content"] = f.read()
+
+    # In case 'allow_pickle=True' is in the save_dict
+    save_dict.pop('allow_pickle', None)
+    save_npz(checkpoint_path, detail="quiet", **save_dict)
 
 
 def add_core_hole_mo_occ_checkpoint(params, core_hole_mo_occ_filepath, final_checkpoint_filepath=None):
@@ -393,19 +378,18 @@ def add_core_hole_mo_occ_checkpoint(params, core_hole_mo_occ_filepath, final_che
 
     checkpoint_path = _hidden_path(checkpoint_path)
 
-    with _checkpoint_lock(checkpoint_path):
-        if os.path.exists(checkpoint_path):
-            loaded = np.load(checkpoint_path, allow_pickle=True)
-            save_dict = {key: loaded[key] for key in loaded.files}
-            loaded.close()
-        else:
-            raise FileNotFoundError("Checkpoint file not found during core_hole_mo_occ update")
+    if os.path.exists(checkpoint_path):
+        loaded = np.load(checkpoint_path, allow_pickle=True)
+        save_dict = {key: loaded[key] for key in loaded.files}
+        loaded.close()
+    else:
+        raise FileNotFoundError("Checkpoint file not found during core_hole_mo_occ update")
 
-        with open(core_hole_mo_occ_filepath, "rb") as f:
-            save_dict["core_hole_mo_occ_content"] = f.read()
+    with open(core_hole_mo_occ_filepath, "rb") as f:
+        save_dict["core_hole_mo_occ_content"] = f.read()
 
-        save_dict.pop('allow_pickle', None)
-        save_npz(checkpoint_path, detail="quiet", **save_dict)
+    save_dict.pop('allow_pickle', None)
+    save_npz(checkpoint_path, detail="quiet", **save_dict)
     logger.debug(f"Embedded core_hole_mo_occ content from {core_hole_mo_occ_filepath}")
 
 
@@ -415,8 +399,7 @@ def update_checkpoint(params, molecule, checkpoint_time, final_checkpoint_filepa
     Loads the existing checkpoint first, merges the new data, then writes it back.
     In Fourier mode this guarantees that data for the other two directions is preserved.
 
-    For Fourier *final* checkpoints (final_checkpoint_filepath provided + molecule_source_component),
-    we bypass locking entirely: each direction writes its own hidden per-dir file
+    For Fourier checkpoints, each direction writes its own hidden per-dir file
     (e.g. .final-checkpoint_x.npz). The parent absorption driver merges them in a finally block.
     """
     if final_checkpoint_filepath:
@@ -430,7 +413,7 @@ def update_checkpoint(params, molecule, checkpoint_time, final_checkpoint_filepa
     # Determine current direction (x/y/z) only in Fourier mode
     dir_component = getattr(params, 'molecule_source_component') if is_absorption else None
 
-    # === Per-direction hidden (Fourier): no lock, each direction writes its own file ===
+    # Fourier: each direction writes its own hidden file.
     # This now covers BOTH regular periodic checkpoints and final checkpoints for Fourier runs.
     if dir_component:
         if final_checkpoint_filepath:
@@ -511,74 +494,72 @@ def update_checkpoint(params, molecule, checkpoint_time, final_checkpoint_filepa
         logger.debug(time_log_str)
         return
 
-    # === Original locked path for non-Fourier runs (and any other non-per-dir case) ===
+    # Non-Fourier: one shared archive.
     checkpoint_path = _hidden_path(checkpoint_path)
 
-    # === Locked read-modify-write (this was the crashing function) ===
-    with _checkpoint_lock(checkpoint_path):
-        if os.path.exists(checkpoint_path):
-            loaded = np.load(checkpoint_path, allow_pickle=True)
-            # Deep copy everything to avoid NumPy reference issues across processes
-            save_dict = {}
-            for key in loaded.files:
-                val = loaded[key]
-                if isinstance(val, np.ndarray):
-                    save_dict[key] = val.copy()
-                elif hasattr(val, "copy"):
-                    save_dict[key] = val.copy()
-                else:
-                    save_dict[key] = val
-            loaded.close()
-        else:
-            raise FileNotFoundError("Checkpoint file not found during update")
-        
-        # re-compute is_absorption/dir in case (kept for minimal diff in original branch)
-        is_absorption = getattr(params, 'has_absorption', False)
-        dir_component = getattr(params, 'molecule_source_component') if is_absorption else None
-
-        # === Embed the CSV files as exact raw bytes (direction-aware) ===
-        dir_path = f"{dir_component}_dir" if is_absorption and dir_component else ''
-
-        for name, filepath_attr in [("e", "field_e_filepath"), ("p", "field_p_filepath")]:
-            base_filename = getattr(params, filepath_attr, f"field_{name}.csv").split(os.sep)[-1] or f"field_{name}.csv"
-            filepath = os.path.join(dir_path, base_filename) if dir_path else getattr(params, f"field_{name}_filepath", None)
-            content_key = f"field_{name}_{dir_component}_content" if is_absorption and dir_component else f"field_{name}_content"
-
-            if filepath and os.path.exists(filepath):
-                try:
-                    with open(filepath, "rb") as f:
-                        save_dict[content_key] = f.read()
-                except Exception as e:
-                    logger.error(f"Failed to read {filepath} for checkpoint: {e}")
-                    raise RuntimeError(f"Cannot update checkpoint - unable to read {name} file") from e
+    if os.path.exists(checkpoint_path):
+        loaded = np.load(checkpoint_path, allow_pickle=True)
+        # Deep copy everything to avoid NumPy reference issues across processes
+        save_dict = {}
+        for key in loaded.files:
+            val = loaded[key]
+            if isinstance(val, np.ndarray):
+                save_dict[key] = val.copy()
+            elif hasattr(val, "copy"):
+                save_dict[key] = val.copy()
             else:
-                logger.warning(f"{name} file for {dir_component or 'non-absorption'} ('{filepath}') not found - keeping existing content")
+                save_dict[key] = val
+        loaded.close()
+    else:
+        raise FileNotFoundError("Checkpoint file not found during update")
 
-        _embed_core_hole_mo_occ_content(save_dict, params)
+    # re-compute is_absorption/dir in case (kept for minimal diff in original branch)
+    is_absorption = getattr(params, 'has_absorption', False)
+    dir_component = getattr(params, 'molecule_source_component') if is_absorption else None
 
-        # === Update molecule / propagator state for the current direction ===
-        suffix = f"_{dir_component}" if is_absorption and dir_component else ""
+    # === Embed the CSV files as exact raw bytes (direction-aware) ===
+    dir_path = f"{dir_component}_dir" if is_absorption and dir_component else ''
 
-        save_dict[f"checkpoint_time{suffix}"] = checkpoint_time
-        save_dict[f"D_ao_0{suffix}"] = molecule.D_ao_0
-        save_dict[f"mo_coeff{suffix}"] = molecule.mf.mo_coeff
-        if method == "step":
-            save_dict[f"C_orth_ndt{suffix}"] = molecule.C_orth_ndt
-        elif method == "magnus2":
-            save_dict[f"F_orth_n12dt{suffix}"] = molecule.F_orth_n12dt
-        save_dict["updated_after_init"] = True
+    for name, filepath_attr in [("e", "field_e_filepath"), ("p", "field_p_filepath")]:
+        base_filename = getattr(params, filepath_attr, f"field_{name}.csv").split(os.sep)[-1] or f"field_{name}.csv"
+        filepath = os.path.join(dir_path, base_filename) if dir_path else getattr(params, f"field_{name}_filepath", None)
+        content_key = f"field_{name}_{dir_component}_content" if is_absorption and dir_component else f"field_{name}_content"
 
-        # Enforce core content
-        missing = REQUIRED_CHECKPOINT_KEYS - set(save_dict.keys())
-        if missing:
-            raise RuntimeError(f"BUG: checkpoint is missing required keys: {missing}")
-        
-        # In case 'allow_pickle=True' is in the save_dict
-        save_dict.pop('allow_pickle', None)
-            
-        # Write the visible checkpoint next to the hidden one.
-        checkpoint_path = _visible_path(checkpoint_path)
-        save_npz(checkpoint_path, detail="quiet", **save_dict)
+        if filepath and os.path.exists(filepath):
+            try:
+                with open(filepath, "rb") as f:
+                    save_dict[content_key] = f.read()
+            except Exception as e:
+                logger.error(f"Failed to read {filepath} for checkpoint: {e}")
+                raise RuntimeError(f"Cannot update checkpoint - unable to read {name} file") from e
+        else:
+            logger.warning(f"{name} file for {dir_component or 'non-absorption'} ('{filepath}') not found - keeping existing content")
+
+    _embed_core_hole_mo_occ_content(save_dict, params)
+
+    # === Update molecule / propagator state for the current direction ===
+    suffix = f"_{dir_component}" if is_absorption and dir_component else ""
+
+    save_dict[f"checkpoint_time{suffix}"] = checkpoint_time
+    save_dict[f"D_ao_0{suffix}"] = molecule.D_ao_0
+    save_dict[f"mo_coeff{suffix}"] = molecule.mf.mo_coeff
+    if method == "step":
+        save_dict[f"C_orth_ndt{suffix}"] = molecule.C_orth_ndt
+    elif method == "magnus2":
+        save_dict[f"F_orth_n12dt{suffix}"] = molecule.F_orth_n12dt
+    save_dict["updated_after_init"] = True
+
+    # Enforce core content
+    missing = REQUIRED_CHECKPOINT_KEYS - set(save_dict.keys())
+    if missing:
+        raise RuntimeError(f"BUG: checkpoint is missing required keys: {missing}")
+
+    # In case 'allow_pickle=True' is in the save_dict
+    save_dict.pop('allow_pickle', None)
+
+    # Write the visible checkpoint next to the hidden one.
+    checkpoint_path = _visible_path(checkpoint_path)
+    save_npz(checkpoint_path, detail="quiet", **save_dict)
 
     time_log_str = f"{'='*20} Updated checkpoint file {checkpoint_path} at time = {checkpoint_time} "
     time_log_str += f"(direction: {dir_component}) " if is_absorption else ""
@@ -960,7 +941,7 @@ def cleanup_checkpoint(params):
             except Exception:
                 pass
 
-        # Per-direction hidden finals (Fourier no-lock scheme)
+        # Per-direction hidden finals
         for d in getattr(params, 'xyz', ['x', 'y', 'z']):
             p = _get_per_dir_checkpoint(final_base, d)
             if p and os.path.isfile(p):
@@ -984,22 +965,6 @@ def cleanup_checkpoint(params):
             if p and os.path.isfile(p):
                 try:
                     os.remove(p)
-                except Exception:
-                    pass
-
-    # Lock files sit next to the hidden checkpoints, so look in each checkpoint
-    # folder as well as the working directory.
-    lock_dirs = {"."}
-    for fp in (getattr(params, 'checkpoint_filepath', None), final_base):
-        if fp:
-            lock_dirs.add(os.path.dirname(fp) or ".")
-    for lock_dir in lock_dirs:
-        if not os.path.isdir(lock_dir):
-            continue
-        for filename in os.listdir(lock_dir):
-            if filename.endswith(".lock"):
-                try:
-                    os.remove(os.path.join(lock_dir, filename))
                 except Exception:
                     pass
 

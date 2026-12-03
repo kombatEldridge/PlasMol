@@ -1,6 +1,8 @@
 # drivers/custom_drivers/np_abs_cross_sec.py
 import copy
 import logging
+import sys
+from contextlib import contextmanager
 import pandas as pd
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from scipy.optimize import curve_fit
@@ -13,6 +15,7 @@ import numpy as np
 
 from plasmol.classical.simulation import SIMULATION
 from plasmol.classical.sources import MEEPSOURCE
+from plasmol.drivers.custom_drivers.absorption.source_face import source_face_normal_index
 from plasmol.utils.logging import setup_logging
 
 logger = logging.getLogger("main")
@@ -29,27 +32,90 @@ class PrefixFilter(logging.Filter):
         return True
 
 
+def flux_box_half_width(params):
+    """Half the edge of the flux box: nanoparticle radius plus ``flux_padding``."""
+    return getattr(params, 'nanoparticle_radius') + getattr(params, 'flux_padding')
+
+
+def incident_face(params):
+    """Flux face the incident plane wave enters through, and the sign of its flux.
+
+    The source plane's zero-size axis is the propagation axis. A source on the
+    negative side of the box sends the wave along +axis, through face ``<axis>1``
+    with positive flux; a source on the positive side sends it through ``<axis>2``
+    with negative flux. Falls back to ``x1`` (+x) with a warning when the source
+    is not a plane on one side.
+    """
+    size = getattr(params, 'plasmon_source_size', None)
+    center = getattr(params, 'plasmon_source_center', None)
+    axis = None
+    if size is not None and center is not None:
+        try:
+            axis = source_face_normal_index(size)
+        except ValueError:
+            axis = None
+    if axis is None or float(np.asarray(center, dtype=float).reshape(3)[axis]) == 0.0:
+        logger.warning(
+            "Could not tell the incident direction from the plasmon source "
+            f"(center={center}, size={size}); assuming a wave along +x through face x1."
+        )
+        return "x1", 1.0
+    name = "xyz"[axis]
+    if float(np.asarray(center, dtype=float).reshape(3)[axis]) < 0:
+        return f"{name}1", 1.0
+    return f"{name}2", -1.0
+
+
+def incident_intensity(flux0, half_width, sign=1.0):
+    """Incident intensity: flux through one face of the box divided by that face's area (2 r)^2."""
+    return sign * np.asarray(flux0, dtype=float) / (2.0 * half_width) ** 2
+
+
+def efficiencies(params, flux0, scatt_flux, abs_flux, sign=1.0):
+    """Absorption and scattering efficiencies, cross section over pi R^2."""
+    intensity = incident_intensity(flux0, flux_box_half_width(params), sign)
+    radius = getattr(params, 'nanoparticle_radius')
+    scatt_cross_section = np.divide(scatt_flux, intensity)
+    np_abs_cross_section = np.divide(abs_flux, intensity)
+    scatt_eff = scatt_cross_section * (-1) / (np.pi * radius ** 2)
+    abs_eff = np_abs_cross_section / (np.pi * radius ** 2)
+    return abs_eff, scatt_eff
+
+
+@contextmanager
+def _case_logging(label, log_file):
+    """Prefix log records with the case and send print output to the log, for this block only."""
+    from plasmol.utils.logging import PRINTLOGGER
+    setup_logging(verbose=1, log_file=log_file)
+    root = logging.getLogger()
+    prefix_filter = PrefixFilter(label)
+    root.addFilter(prefix_filter)
+    saved = (sys.stdout, sys.stderr)
+    sys.stdout = PRINTLOGGER(root, logging.INFO)
+    sys.stderr = PRINTLOGGER(root, logging.WARNING)
+    try:
+        yield root
+    finally:
+        sys.stdout, sys.stderr = saved
+        root.removeFilter(prefix_filter)
+
+
 def _run_one_case(params, case: str, incident_flux_data=None):
     label = case.upper()
-    log_file = getattr(params, 'log', None)
-    setup_logging(verbose=1, log_file=log_file)
-    prefix_filter = PrefixFilter(label)
-    logging.getLogger().addFilter(prefix_filter)
+    with _case_logging(label, getattr(params, 'log', None)):
+        return _run_one_case_body(params, case, incident_flux_data)
 
-    import sys
-    from plasmol.utils.logging import PRINTLOGGER
+
+def _run_one_case_body(params, case, incident_flux_data):
+    label = case.upper()
     logger = logging.getLogger()
-    sys.stdout = PRINTLOGGER(logger, logging.INFO)
-    sys.stderr = PRINTLOGGER(logger, logging.WARNING)
-
     logger.info(f"Starting {label} simulation...")
     
     nfrq = getattr(params, 'n_flux_freqs')
-    flux_padding = getattr(params, 'flux_padding')
     p = copy.deepcopy(params)
 
     # Recreate plasmon NP
-    r = getattr(p, 'nanoparticle_radius') + flux_padding
+    r = flux_box_half_width(p)
     if not case == "empty":
         mat_name = p.nanoparticle_dict["material"]
         p.nanoparticle_material = p._load_meep_material(mat_name)
@@ -91,11 +157,13 @@ def _run_one_case(params, case: str, incident_flux_data=None):
     if case == "empty":
         incident_flux_data = {}
         sim.run()
-        freqs = mp.get_flux_freqs(boxes["x1"])
-        flux0 = mp.get_fluxes(boxes["x1"])
+        face, sign = incident_face(p)
+        freqs = mp.get_flux_freqs(boxes[face])
+        flux0 = mp.get_fluxes(boxes[face])
         for name, flux_region in boxes.items():
             incident_flux_data[name] = sim.simulation.get_flux_data(flux_region)
-        return {"incident_flux_data": incident_flux_data, "freqs": freqs, "flux0": flux0}
+        return {"incident_flux_data": incident_flux_data, "freqs": freqs, "flux0": flux0,
+                "incident_face": face, "incident_sign": sign}
     elif case == "scatt":
         for k, b in boxes.items():
             sim.simulation.load_minus_flux_data(b, incident_flux_data[k])
@@ -142,6 +210,7 @@ def run(params):
         future_scatt = executor.submit(_run_one_case, params, "scatt", incident_flux_data)
         future_abs   = executor.submit(_run_one_case, params, "abs", incident_flux_data)
 
+        failures = {}
         for future in as_completed([future_scatt, future_abs]):
             case = "scatt" if future == future_scatt else "abs"
             try:
@@ -149,12 +218,18 @@ def run(params):
                 logger.info(f"{case.upper()} run completed")
             except Exception as e:
                 logger.error(f"{case.upper()} run failed: {e}")
+                failures[case] = e
 
-    intensity = np.asarray(empty_result["flux0"])/(2 * getattr(params, 'nanoparticle_radius'))**2
-    scatt_cross_section = np.divide(results["scatt"], intensity)
-    np_abs_cross_section = np.divide(results["abs"], intensity)
-    scatt_eff = scatt_cross_section*(-1)/(np.pi * getattr(params, 'nanoparticle_radius')**2)
-    abs_eff = np_abs_cross_section/(np.pi*getattr(params, 'nanoparticle_radius')**2)
+    if failures:
+        names = ", ".join(sorted(case.upper() for case in failures))
+        raise RuntimeError(
+            f"NP cross-section run(s) failed: {names}. No cross sections were written."
+        ) from next(iter(failures.values()))
+
+    face = empty_result.get("incident_face", "x1")
+    sign = empty_result.get("incident_sign", 1.0)
+    logger.info(f"Incident intensity from flux face {face}, area (2 x {flux_box_half_width(params)})^2.")
+    abs_eff, scatt_eff = efficiencies(params, empty_result["flux0"], results["scatt"], results["abs"], sign)
 
     wavelengths = 1/np.asarray(empty_result["freqs"])
     combined_array = np.column_stack((wavelengths, abs_eff, scatt_eff))
@@ -216,7 +291,7 @@ def run(params):
     peaks_idx, _ = find_peaks(spectrum, prominence=prominence * spectrum.max(), distance=8)
     peak_energies = energy_ev[peaks_idx]
 
-    print(f"\nDetected {len(peak_energies)} peak(s) at: {peak_energies.round(3)} eV\n")
+    print(f"Detected {len(peak_energies)} peak(s) at: {peak_energies.round(3)} eV")
 
     def multi_lorentzian(x, *params):
         offset = params[-1]

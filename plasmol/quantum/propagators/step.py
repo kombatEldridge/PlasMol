@@ -9,7 +9,19 @@ def _expm(F):
     return expm(F)
 
 
-def propagate(dt, molecule, exc):
+def _restart_step(dt, molecule, C_orth, F_orth, exc):
+    """Self-starting second-order step: C(t+dt) = exp(-i dt [F(t) + F~(t+dt)]/2) C(t).
+
+    F~(t+dt) is built from an exponential Euler predictor. The field ``exc`` is
+    held over the step, as in the leap.
+    """
+    C_pred = np.matmul(_expm(-1j * dt * F_orth), C_orth)
+    D_pred = molecule.mf.make_rdm1(mo_coeff=molecule.rotate_coeff_away_from_orth(C_pred), mo_occ=molecule.occ)
+    F_pred = molecule.get_F_orth(D_pred, exc)
+    return np.matmul(_expm(-1j * dt * 0.5 * (F_orth + F_pred)), C_orth)
+
+
+def propagate(dt, molecule, exc, restart=False):
     """
     Propagate molecular orbitals with the modified midpoint unitary transformation
     (MMUT) from https://doi.org/10.1039/B415849K.
@@ -29,6 +41,13 @@ def propagate(dt, molecule, exc):
 
     and stores C(0) as the lag. Later steps use the 2*dt leap.
 
+    ``restart=True`` replaces the leap with a self-starting step from C(t)
+    (a trapezoidal exponential with an Euler predictor) and stores C(t) as
+    the lag. The driver asks for it on the steps where a kick switches on
+    and off. A leap there would give the kick to only one of the two
+    interleaved leapfrog chains (C at even and odd steps), and the chains
+    would then differ by a mode at the Nyquist frequency that never decays.
+
     Parameters:
     dt : float
         Time step size.
@@ -36,6 +55,8 @@ def propagate(dt, molecule, exc):
         Molecule object with current state data.
     exc : np.ndarray
         External electric field at the current time step.
+    restart : bool
+        Take a self-starting step from C(t) instead of the 2*dt leap.
 
     Returns:
     None
@@ -50,6 +71,8 @@ def propagate(dt, molecule, exc):
     if lagged is None:
         U = _expm(-1j * dt * F_orth)
         C_orth_pdt = np.matmul(U, C_orth)
+    elif restart:
+        C_orth_pdt = _restart_step(dt, molecule, C_orth, F_orth, exc)
     else:
         U = _expm(-1j * 2 * dt * F_orth)
         C_orth_pdt = np.matmul(U, lagged)

@@ -75,7 +75,9 @@ class MOLECULE():
 
         if self.has_core_hole:
             setup_core_hole_mo_logging(self)
-            remove_core_electrons(self, self.mo_removal_index_dict)
+            remove_core_electrons(self, self.mo_removal_index_dict,
+                                  getattr(self, 'mo_removal_spin_dict', None),
+                                  initial_state=getattr(self, 'core_hole_initial_state', 'sudden'))
             self.occ = self.mf.mo_occ
         else:
             self.occ = self.mf.get_occ()

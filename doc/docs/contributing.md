@@ -10,9 +10,9 @@ Thank you for your interest in PlasMol! Contributions of all kinds are welcome �
 4. **Test** your changes (run existing tutorials + any new tests).
 5. **Submit a Pull Request** with a clear description of what was changed and why.
 
-## Most Needed Contributions (as of v1.2.0)
+## Most Needed Contributions (as of v1.3.0)
 
-- **Test suite** — Currently the biggest gap. Even simple regression tests for the quantum propagators, JSON validation, and end-to-end hybrid runs would be extremely valuable.
+- **Test suite** — `tests/` now covers the propagators, JSON validation, checkpoints, and the absorption post-processing. End-to-end hybrid (Meep) runs and more regression cases are still the biggest gap.
 - **More nanoparticle shapes** — Support for rods, shells, dimers, etc. in the classical module.
 - **Additional electric field shapes** — Both classical (chirped pulses, custom waveforms) and quantum.
 - **New custom drivers** — Especially for SERS enhancement mapping, hot-electron dynamics, or plexciton spectra.
@@ -24,14 +24,14 @@ Thank you for your interest in PlasMol! Contributions of all kinds are welcome �
 ### 1. New JSON Parameter
 
 - Add a row to `plasmol/utils/struct.py:param_defs`.
-- Add validation logic in `PARAMS._validate_all()`.
+- Add validation logic in the matching `params_helpers/has_<gate>.py` `check` function; `PARAMS._attribute_checks()` runs every `check` listed in `CHECK_PIPELINE` (`params_helpers/__init__.py`), so a new gate module is added there.
 - Handle the attribute in the matching `params_helpers/has_<gate>.py` module (`check` / `form`) if it needs special processing.
 - Document it in `usage.md`.
 
 ### 2. New Propagator
 
-- Implement `propagate_xxx(**params, molecule, exc)` in `quantum/propagators/`.
-- Add it to the `propagator_map` in `params.py`.
+- Add a module in `quantum/propagators/` with a `propagate(...)` function. Its arguments are filled by name from the parsed parameters (e.g. `dt`, `molecule_pc_convergence`), plus `molecule` and `exc` (the field at the start of the step). It may also accept `exc_next` (field at the end of the step), `exc_nodes` (field at the rk4_bm Gauss nodes), or `restart`; the driver passes those only to propagators that declare them (see `quantum/propagation.py`).
+- Add it to `propagator_map` in `utils/params_helpers/form_all.py` and to the allowed names in `utils/params_helpers/has_molecule.py`.
 - Update validation and `--describe` table.
 - Add a short description in `usage.md` and `methodology.md`.
 

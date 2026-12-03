@@ -109,11 +109,12 @@ def form_all(params):
         propagator_map = {
             "step": propagate_step,
             "magnus2": propagate_magnus2,
-            "rk4": propagate_rk4
+            "rk4": propagate_rk4,
+            "rk4_bm": propagate_rk4_bm,
         }
         self.molecule_propagator = propagator_map[self.molecule_propagator_str]
         sig = inspect.signature(self.molecule_propagator)
-        exclude_args = {'molecule', 'exc'}
+        exclude_args = {'molecule', 'exc', 'exc_next', 'exc_nodes', 'restart'}
         self.molecule_propagator_params = {name: getattr(self, name) for name in sig.parameters if name not in exclude_args}
         self.molecule_propagator_params['has_core_hole'] = True if getattr(self, 'has_core_hole', False) else False
 

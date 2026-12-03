@@ -1,4 +1,4 @@
-"""Resume rebuilds the Fock from the checkpoint field and keeps saved propagator state."""
+"""Resume rebuilds the Fock with the field where the saved orbitals are, and keeps saved propagator state."""
 import logging
 from types import SimpleNamespace
 
@@ -48,8 +48,11 @@ def test_resume_uses_checkpoint_field_and_saved_propagator_state(h2_closed_shell
     f_checkpoint = mol.get_F_orth(mol.D_ao, field_at_checkpoint)
     f_next = mol.get_F_orth(mol.D_ao, field_next)
     f_free = mol.get_F_orth(mol.D_ao)
-    assert np.allclose(mol.F_orth, f_checkpoint)
-    assert np.linalg.norm(mol.F_orth - f_next) > 1e-4
+    # The saved orbitals are one step past the label, at times[1]; the next
+    # step starts there, so the Fock carries that sample's field.
+    assert np.allclose(mol.F_orth, f_next)
+    np.testing.assert_allclose(mol.F_orth_field, field_next)
+    assert np.linalg.norm(mol.F_orth - f_checkpoint) > 1e-4
     assert np.linalg.norm(mol.F_orth - f_free) > 1e-4
     assert mol.F_orth_n12dt is saved_midpoint
     assert not np.allclose(mol.F_orth_n12dt, saved_unsuffixed)

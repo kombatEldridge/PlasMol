@@ -19,7 +19,25 @@ The codebase is intentionally **extensible**. Empty commented sections and clear
     <div class="timeline-marker"></div>
     <div class="timeline-content">
       <div class="timeline-header">
-        <h3>v1.2.0 <span class="timeline-date">July 2026</span> <span class="timeline-badge">Current</span></h3>
+        <h3>v1.3.0 <span class="timeline-date">November 2026</span> <span class="timeline-badge">Current</span></h3>
+      </div>
+      <ul>
+        <li><strong>Propagator accuracy</strong>: <code>magnus2</code> uses <em>E</em>(<em>t</em>+Δ<em>t</em>) and a Fock matrix built with the current step's field (2nd order under a pulse); <code>rk4</code> is classical Runge–Kutta with a Fock frozen over the step; <code>rk4_bm</code> is a 4th-order commutator-free integrator that samples smooth pulses at its two Gauss nodes; <code>step</code> (MMUT leapfrog) takes a self-starting step when a kick switches on or off</li>
+        <li>Refactor of <code>molecule.py</code> into <code>core_hole.py</code>, <code>matrices.py</code>, and <code>induced_dipole.py</code></li>
+        <li><strong>Checkpoint / restart</strong> fixes: resumed runs no longer duplicate CSV rows, checkpoints work inside folders, reruns pick unused <code>_new</code> names, and a progress line prints at the first resumed step</li>
+        <li>New XYZ parser (standard XYZ, header-less files, comma or tab separators, CRLF line endings)</li>
+        <li>Nanoparticle cross sections normalized by the true flux-box face; scatter-response pickle names fixed for case-sensitive file systems</li>
+        <li>Working <code>plasmol</code> console command; E-vs-P plots show only P when the E field is all zeros</li>
+        <li>Documentation brought up to date with the code, plus a larger test suite</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="timeline-item timeline-past">
+    <div class="timeline-marker"></div>
+    <div class="timeline-content">
+      <div class="timeline-header">
+        <h3>v1.2.0 <span class="timeline-date">July 2026</span></h3>
       </div>
       <ul>
         <li><strong>Core-hole</strong> (<code>molecule.core_hole</code>) for sudden SCH/DCH dynamics and MO hole tracking; <code>core_hole</code> driver surveys MO contributions by atom and shell</li>
@@ -75,7 +93,7 @@ There is no formal journal publication yet. If you use PlasMol, please cite:
   author = {Brinton King Eldridge},
   title = {PlasMol: Simulating Plasmon-Molecule Interactions},
   url = {https://github.com/kombatEldridge/PlasMol},
-  version = {1.2.0},
+  version = {1.3.0},
   year = {2026}
 }
 ```

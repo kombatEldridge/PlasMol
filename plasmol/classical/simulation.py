@@ -203,6 +203,7 @@ class SIMULATION:
             max_time = self.t_end_meep - self.dt_meep
             decay_stop = max_time
             stop_reason = None
+            stop_time_au = None
 
             if getattr(self, 'decay_stop', False):
                 msap = getattr(self, 'plasmon_source_additional_parameters', {}) or {}
@@ -214,9 +215,10 @@ class SIMULATION:
 
                 def track_decay(decay_fn):
                     def wrapped(sim):
-                        nonlocal stop_reason
+                        nonlocal stop_reason, stop_time_au
                         if decay_fn(sim):
                             stop_reason = "decay"
+                            stop_time_au = sim.meep_time() * constants.convertTimeMeep2Atomic
                             return True
                         return False
                     return wrapped
@@ -264,7 +266,10 @@ class SIMULATION:
                 self.simulation.run(*run_functions, until=[decay_stop, max_time])
 
             if stop_reason == "decay":
-                logging.info("Simulation completed successfully due to field decay.")
+                logging.info(
+                    "Simulation completed successfully due to field decay "
+                    f"at t = {stop_time_au:.2f} au (t_end = {self.t_end} au)."
+                )
             else:
                 logging.info("Simulation completed successfully!")
         except Exception as e:

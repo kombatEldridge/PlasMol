@@ -102,3 +102,40 @@ def test_maybe_plot_core_hole_passes_watch_indices_and_default_threshold(tmp_pat
     assert kwargs["filter_by_amplitude"] is params.core_hole_filter_by_amplitude
     assert kwargs["amplitude_threshold"] == 0.2
     assert kwargs["output_image_path"] == os.path.splitext(str(csv_path))[0]
+
+
+# --- E/P field plot: skip E when it is identically zero -------------------
+
+import numpy as np
+
+from plasmol.utils import plotting
+from plasmol.utils.csv import init_csv, update_csv
+
+
+def _write_fields(tmp_path, e_amplitude):
+    e_path = str(tmp_path / "field_e.csv")
+    p_path = str(tmp_path / "field_p.csv")
+    init_csv(e_path, "electric field")
+    init_csv(p_path, "polarization")
+    for t in np.arange(0.0, 1.0, 0.1):
+        update_csv(e_path, t, 0.0, 0.0, e_amplitude * np.sin(t))
+        update_csv(p_path, t, 0.1 * t, 0.2 * t, 0.3 * t)
+    return e_path, p_path
+
+
+@pytest.mark.parametrize("e_amplitude, n_axes", [(0.0, 3), (1e-3, 6)])
+def test_plot_e_p_fields_skips_zero_electric_field(tmp_path, monkeypatch, e_amplitude, n_axes):
+    e_path, p_path = _write_fields(tmp_path, e_amplitude)
+    figures = []
+    monkeypatch.setattr(plotting, "_save_or_show", lambda fig, path: figures.append(fig))
+
+    plotting.plot_e_p_fields([(e_path, "E"), (p_path, "P")], output_image_path="out")
+
+    assert len(figures) == 1
+    axes = figures[0].axes
+    assert len(axes) == n_axes
+    titles = [ax.get_title() for ax in axes if ax.get_title()]
+    if e_amplitude == 0.0:
+        assert titles == ["P"]
+    else:
+        assert titles == ["E", "P"]

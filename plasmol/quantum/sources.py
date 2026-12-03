@@ -47,10 +47,7 @@ class QUANTUMSOURCE:
         
         t = np.asarray(self.times)
         if self.source_type == 'pulse':
-            omega = 2 * np.pi * constants.C_AU / self.wavelength_au
-            carrier  = np.exp(1j * omega * (t - self.peak_time_au))
-            envelope = np.exp(-((t - self.peak_time_au)**2) / (2 * self.width_au**2))
-            active_component = self.intensity_au * np.real(carrier * envelope)
+            active_component = self._pulse(t)
         elif self.source_type == 'kick':
             active_component = np.zeros_like(t)
             mask = np.isclose(t, self.peak_time_au, atol=1e-10)
@@ -66,13 +63,53 @@ class QUANTUMSOURCE:
             #             as commented             #
             # ------------------------------------ #
 
-        self.field = np.zeros((len(t), 3))
-        if self.component == 'x':
-            self.field[:, 0] = active_component
-        elif self.component == 'y':
-            self.field[:, 1] = active_component
-        elif self.component == 'z':
-            self.field[:, 2] = active_component
-        else:
+        if self.component not in ('x', 'y', 'z'):
             raise ValueError("Invalid component. Must be 'x', 'y', or 'z'.")
+        self.field = self._place(active_component)
+
+    def _pulse(self, t):
+        omega = 2 * np.pi * constants.C_AU / self.wavelength_au
+        carrier  = np.exp(1j * omega * (t - self.peak_time_au))
+        envelope = np.exp(-((t - self.peak_time_au)**2) / (2 * self.width_au**2))
+        return self.intensity_au * np.real(carrier * envelope)
+
+    def _place(self, active_component):
+        field = np.zeros((len(active_component), 3))
+        field[:, 'xyz'.index(self.component)] = active_component
+        return field
+
+    def is_smooth(self):
+        """True when the field is a smooth function of time between samples.
+
+        A pulse is. A kick is one nonzero sample that the propagators hold for
+        the step it starts, so its impulse is ``intensity * dt``; it has no
+        values between samples.
+        """
+        return getattr(self, 'source_type', None) == 'pulse'
+
+    def switch_indices(self):
+        """Samples where a kick switches on and off: its peak sample and the next one.
+
+        Depends only on ``peak_time`` and the time grid, not on the intensity,
+        so a zero-intensity copy of the same kick switches at the same samples.
+        Empty for a pulse or no source. The first sample (index 0) is never
+        listed, since nothing precedes it.
+        """
+        if getattr(self, 'source_type', None) != 'kick':
+            return []
+        t = np.asarray(self.times)
+        peak = np.flatnonzero(np.isclose(t, self.peak_time_au, atol=1e-10))
+        indices = set()
+        for k in peak:
+            indices.update(i for i in (int(k), int(k) + 1) if 1 <= i < len(t))
+        return sorted(indices)
+
+    def field_at(self, t):
+        """Field of a smooth (pulse) source at arbitrary times, shape ``(len(t), 3)``.
+
+        Used for the field inside a step, between the samples in ``field``.
+        """
+        if not self.is_smooth():
+            raise ValueError("field_at is defined only for a 'pulse' source; a kick has no values between samples.")
+        return self._place(self._pulse(np.asarray(t, dtype=float)))
         

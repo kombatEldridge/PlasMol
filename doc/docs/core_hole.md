@@ -18,9 +18,28 @@ Core-ionized states are the starting point for X-ray spectroscopies and many pum
 4. **Adjust charge and spin** on the PySCF molecule object and rebuild. A singlet DCH stays restricted (RKS); SCH and two-site holes switch to UKS.
 5. **Propagate** with the usual RT-TDDFT stack (default Magnus2). The density is **not** re-optimized after ionization; the initial condition is intentionally non-stationary.
 
-Charge/spin rules (neutral parent with spin $S_0$):
+This is the default, `"initial_state": "sudden"`. Set `"initial_state": "relaxed"` to start from the self-consistent ion instead (next section).
 
-| Mode | `mo_removal_index_dict` | Charge | Spin |
+## Initial state: `sudden` or `relaxed`
+
+`molecule.core_hole.initial_state` chooses the density the propagation starts from.
+
+| Value | Initial density |
+| ----- | --------------- |
+| `"sudden"` (default) | Neutral MOs with the listed spin orbitals emptied, no re-SCF. Not stationary: the remaining electrons respond to the hole during the propagation. Unchanged from earlier versions. |
+| `"relaxed"` | After the sudden step, the ion (new charge and spin) is re-optimized with the maximum-overlap method (MOM / ΔSCF, `pyscf.scf.addons.mom_occ`), starting from the sudden density with the neutral MOs as the reference. The emptied core spin orbitals stay empty; every other orbital relaxes. The result is a stationary point of the ion's Kohn–Sham equations, so with no field the density should stay constant apart from numerical drift. |
+
+For `"relaxed"`, PlasMol reorders the relaxed orbitals so the core-hole occupation vector (the neutral occupations with the hole spin orbitals set to 0) builds the relaxed density: each hole index gets the empty relaxed orbital that overlaps most with the neutral MO that was ionized. The log reports the sudden and relaxed energies, the relaxation energy, $N_\alpha$, $N_\beta$, and that overlap. The run stops with an error if MOM does not converge in 200 cycles (`conv_tol` is the smaller of the SCF value and $10^{-10}$). Hole occupations are still logged on the neutral MOs, so the $t=0$ row of a relaxed run is not exactly 0 or 1: it shows how far the relaxed orbitals are from the neutral ones.
+
+A relaxed run with no field is a control: any growth in its dipole or hole occupations comes from numerical noise being amplified, not from the sudden-ionization breathing. Add a weak `molecule.source` kick to seed it deliberately.
+
+On a checkpoint resume the relaxation is recomputed while the molecule is built, then replaced by the saved orbitals, as for the sudden state.
+
+`molecule.charge` and `molecule.spin` are the molecule **before** the hole, not the ion the hole produces. PlasMol runs the SCF on those values, then changes charge and spin itself. A double core hole on sodium starts from neutral Na, so the input is `"charge": 0` and `"spin": 1` (one unpaired 3s electron). Do not put the Na²⁺ charge (`2`) in the `molecule` block: that would converge the dication and then remove two more electrons.
+
+The table is what PlasMol sets after the removal, for a parent of spin $S_0$:
+
+| Mode | `mo_removal_index_dict` | Charge after the hole | Spin after the hole |
 | ------ | ------------------------- | -------- | ------ |
 | SCH | `{i: 1}` | $+1$ | $S_0 + 1$ |
 | DCH (one MO) | `{i: 2}` | $+2$ | $S_0$ (closed double hole) |
@@ -67,11 +86,12 @@ Production SCH/DCH is enabled by the subsection, not by the driver name. Use `"d
 
 | Key | Description |
 | ----- | ------------- |
-| `mo_removal_index_dict` | **Required.** Map of 0-based MO index → electrons to remove (1 or 2). JSON keys may be strings. |
+| `mo_removal_index_dict` | **Required.** Map of 0-based MO index → electrons to remove: `1` (the α electron), `2` (both), a spin label (`"alpha"`/`"a"` or `"beta"`/`"b"`), or a list of one or two labels (`["alpha", "beta"]`). JSON keys may be strings. |
 | `mo_occ_filepath` | **Required** for propagation. CSV of time-dependent hole occupations. Absorption copies write this file next to that direction's field CSVs (`x_dir/`, `fields/`, …). |
 | `watch_indices` | Optional list of MO indices to include in the final plot (logging always covers 0 … LUMO+1). |
 | `filter_by_amplitude` | If true, plot only MOs whose peak-to-peak hole amplitude exceeds the threshold. |
 | `amplitude_threshold` | Amplitude cutoff (default 0.2). |
+| `initial_state` | `"sudden"` (default) or `"relaxed"` (MOM/ΔSCF-relaxed ion with the same spin orbitals empty). See [Initial state](#initial-state-sudden-or-relaxed). Ignored by the survey driver. |
 
 A molecule source is optional for field-free DCH: omitted `molecule.source` is a zero field. Hybrid runs still use the Meep field at the molecule; RT-TDDFT is called even when $|\mathbf{E}|$ is below `tolerance_field_e` so the hole can evolve with no plasmon drive.
 
@@ -93,6 +113,8 @@ A double hole on MO 0 starts near $h_0\approx 1$.
 **Open-shell (SCH / two-site holes).** Each spin is already 0 or 1; the log is the α+β sum, so a single hole starts near $h\approx 1$.
 
 The final PNG is written next to `mo_occ_filepath` (same basename).
+
+A field-free run writes an all-zero `field_e.csv`. In that case the `spectra_e_vs_p_filepath` plot shows only the induced dipole, one panel per component, instead of the field-vs-dipole pair.
 
 ## Survey driver (`settings.driver: "core_hole"`)
 
@@ -131,14 +153,15 @@ Molecule-only quantum (and molecule-only absorption) core-hole runs support the 
 | ------- | ---------- |
 | Survey driver | `plasmol/drivers/custom_drivers/core_hole.py` |
 | Sudden ionization | `remove_core_electrons` in `plasmol/quantum/core_hole.py` (when `molecule.core_hole` is set) |
-| MO logging | `get_mo_occupations`, `_setup_core_hole_mo_logging` in `plasmol/quantum/core_hole.py` |
+| Relaxed initial state | `_relax_core_hole` in `plasmol/quantum/core_hole.py` (`initial_state: "relaxed"`) |
+| MO logging | `update_mo_occupations`, `setup_core_hole_mo_logging` in `plasmol/quantum/core_hole.py` |
 | Validation | `PARAMS` / `has_core_hole` when `molecule.core_hole` is present |
 | Plotting | `maybe_plot_core_hole_occupations` from quantum / plasmol / absorption workers |
 
 ## See also
 
 - [Auger decay](auger_decay.md) — why this propagation cannot refill a core hole
-- [Usage](../usage.md) — full parameter tables
+- [Usage](usage.md) — full parameter tables
 - [Checkpointing](checkpointing.md) — snapshots and resume
-- [Tutorials](../tutorials.md) — walkthroughs
-- [Theory & Methodology](../methodology.md) — hybrid FDTD–RT-TDDFT loop
+- [Tutorials](tutorials.md) — walkthroughs
+- [Theory & Methodology](methodology.md) — hybrid FDTD–RT-TDDFT loop

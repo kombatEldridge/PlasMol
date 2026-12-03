@@ -2,7 +2,7 @@
 
 This page describes the **mathematics and methodology** of PlasMol’s Fourier absorption workflow: how an induced dipole is transformed into a spectrum, how quantum-only and hybrid drives differ, and why parallel / perpendicular polarizations are treated separately near a nanoparticle.
 
-For runnable inputs, CLI usage, and parameter tables, see [Absorption driver](../simulations/absorption.md), [Usage](../usage.md), and [Tutorials](../tutorials.md). Hybrid $\sigma_m$, $A_{\mathrm{diss}}$, and $A_{\mathrm{raw}}$ — which field sits next to $\mu$ — are in [Hybrid absorption observables](observables.md).
+For runnable inputs, CLI usage, and parameter tables, see [Absorption driver](simulations/absorption.md), [Usage](usage.md), and [Tutorials](tutorials.md). Hybrid $\sigma_m$, $A_{\mathrm{diss}}$, and $A_{\mathrm{raw}}$ — which field sits next to $\mu$ — are in [Hybrid absorption observables](observables.md).
 
 ---
 
@@ -21,7 +21,7 @@ $$
 \qquad i \in \{x,y,z\}.
 $$
 
-Open-shell (UKS) runs sum α and β density blocks before the trace. In hybrid FDTD–RT-TDDFT, $\boldsymbol{\mu}(t)$ is recorded while the molecule is driven by the local Meep field at the molecular site (see [Theory & Methodology](../methodology.md)).
+Open-shell (UKS) runs sum α and β density blocks before the trace. In hybrid FDTD–RT-TDDFT, $\boldsymbol{\mu}(t)$ is recorded while the molecule is driven by the local Meep field at the molecular site (see [Theory & Methodology](methodology.md)).
 
 ### Response function and absorption
 
@@ -89,7 +89,7 @@ $$
 \mathcal{R}_i(\omega)=\mu_i(\omega).
 $$
 
-The isotropic spectrum is then the three-direction average of $\operatorname{Im}\mu_i(\omega)$ in the formula for $A(\omega)$ above. This is the same conceptual route as [Appendix A2 of the main methodology page](../methodology.md#appendix-a2-producing-an-absorption-spectrum-in-rt-tddft), with PlasMol’s discrete FFT and optional $\gamma,\tau$ windows applied in post-processing.
+The isotropic spectrum is then the three-direction average of $\operatorname{Im}\mu_i(\omega)$ in the formula for $A(\omega)$ above. This is the same conceptual route as [Appendix A2 of the main methodology page](methodology.md#appendix-a2-producing-an-absorption-spectrum-in-rt-tddft), with PlasMol’s discrete FFT and optional $\gamma,\tau$ windows applied in post-processing.
 
 ---
 
@@ -186,7 +186,7 @@ Parallel and perpendicular hybrid Fourier spectra map onto the classical channel
 | Parallel $A_\parallel(\omega)$ | $G_\parallel$, $S_\parallel$ |
 | Perpendicular $A_\perp(\omega)$ | $G_\perp$, $S_\perp$ |
 
-The quasistatic $\alpha_{\mathrm{eff}}$ construction and its relation to these spectra are in [Quasistatic Model](quasistatic_model.md); numerical alignments with PlasMol are summarized in [Theory & Methodology — Validation](../methodology.md#validation-against-an-analytically-soluble-model).
+The quasistatic $\alpha_{\mathrm{eff}}$ construction and its relation to these spectra are in [Quasistatic Model](quasistatic_model.md); numerical alignments with PlasMol are summarized in [Theory & Methodology — Validation](methodology.md#validation-against-an-analytically-soluble-model).
 
 ---
 
@@ -205,9 +205,9 @@ All of these share the same underlying objects—$\boldsymbol{\mu}(t)$, optional
 
 ## See also
 
-- [Theory & Methodology](../methodology.md) — hybrid time loop, RT-TDDFT, CAP, and spectrum appendix
+- [Theory & Methodology](methodology.md) — hybrid time loop, RT-TDDFT, CAP, and spectrum appendix
 - [Hybrid absorption observables](observables.md) — $\sigma_m$, $A_{\mathrm{diss}}$, and $A_{\mathrm{raw}}$
 - [Quasistatic Model](quasistatic_model.md) — Gersten–Nitzan $G,S$ and $\alpha_{\mathrm{eff}}$
 - [Core-Hole Dynamics](core_hole.md) — sudden SCH/DCH (`molecule.core_hole`; can be combined with absorption)
-- [Absorption driver](../simulations/absorption.md) — driver usage and inputs
-- [Usage](../usage.md) — full JSON schema
+- [Absorption driver](simulations/absorption.md) — driver usage and inputs
+- [Usage](usage.md) — full JSON schema

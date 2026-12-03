@@ -27,12 +27,35 @@ def _copy_coeff(coeff):
         return coeff.copy()
     return [np.array(c, copy=True) for c in coeff]
 
+def _field(exc):
+    """Field as a float array; no field (None) is the zero field."""
+    if exc is None:
+        return np.zeros(3)
+    return np.asarray(exc)
+
+def _ensure_fock_has_field(molecule, exc):
+    """Make ``molecule.F_orth`` equal to F[D(t), E(t)] for this step's field.
+
+    ``molecule.F_orth_field`` records the field the stored Fock was built
+    with. When it is missing or differs from ``exc`` the Fock is rebuilt from
+    the current density. A run whose previous step was given ``exc_next``
+    stored F[D(t), E(t)] already, so it skips the rebuild.
+    """
+    field = _field(exc)
+    built = getattr(molecule, "F_orth_field", None)
+    if built is not None and np.array_equal(_field(built), field):
+        return
+    molecule.F_orth = molecule.get_F_orth(molecule.D_ao, field)
+    molecule.F_orth_field = field
+
 def _snapshot(molecule):
+    built = getattr(molecule, "F_orth_field", None)
     return {
         "mo_coeff": _copy_coeff(molecule.mf.mo_coeff),
         "D_ao": np.array(molecule.D_ao, copy=True),
         "F_orth": np.array(molecule.F_orth, copy=True),
         "F_orth_n12dt": np.array(molecule.F_orth_n12dt, copy=True),
+        "F_orth_field": None if built is None else np.array(built, copy=True),
     }
 
 def _restore(molecule, snap):
@@ -40,6 +63,7 @@ def _restore(molecule, snap):
     molecule.D_ao = snap["D_ao"]
     molecule.F_orth = snap["F_orth"]
     molecule.F_orth_n12dt = snap["F_orth_n12dt"]
+    molecule.F_orth_field = snap["F_orth_field"]
 
 def _format_residual(diffs, density_rms):
     picks = [1, 10, 50, 100, 150, len(diffs)]
@@ -56,13 +80,20 @@ def _format_residual(diffs, density_rms):
         f"samples: {' '.join(parts)}{density}"
     )
 
-def propagate(molecule_max_iterations, dt, molecule_pc_convergence, molecule, exc):
+def propagate(molecule_max_iterations, dt, molecule_pc_convergence, molecule, exc, exc_next=None):
     """
     Propagate molecular orbitals using the Magnus2 method.
 
     Implements a predictor-corrector scheme to propagate the density matrix over one time step,
     using extrapolation and iterative refinement until convergence. If that step does not
-    converge, the same interval is retried once as two steps of dt/2 under the same field.
+    converge, the same interval is retried once as two steps of dt/2.
+
+    The midpoint generator is F(t + dt/2) ≈ [F(D(t), E(t)) + F(D(t+dt), E(t+dt))] / 2.
+    The stored ``molecule.F_orth`` is first made equal to F(D(t), E(t)) for this
+    call's ``exc`` (rebuilt only if it was built with another field), so the
+    field acts on the step it belongs to. E(t+dt) is ``exc_next``; without it
+    ``exc`` is held over the step (exact for a kick sample, first order for a
+    field that varies). With ``exc_next`` the step is second order.
 
     Parameters:
     molecule_max_iterations : int
@@ -75,13 +106,16 @@ def propagate(molecule_max_iterations, dt, molecule_pc_convergence, molecule, ex
         Molecule object with current state data.
     exc : np.ndarray
         External electric field at the current time step.
+    exc_next : np.ndarray, optional
+        External electric field one step later, at t + dt.
 
     Returns:
     None
     """
+    end = exc if exc_next is None else exc_next
     snap = _snapshot(molecule)
     try:
-        _propagate_interval(molecule_max_iterations, dt, molecule_pc_convergence, molecule, exc, logging.WARNING)
+        _propagate_interval(molecule_max_iterations, dt, molecule_pc_convergence, molecule, exc, end, logging.WARNING)
     except MagnusNotConverged:
         _restore(molecule, snap)
         # The saved midpoint Fock belongs to a step of size dt. A half-step
@@ -93,10 +127,14 @@ def propagate(molecule_max_iterations, dt, molecule_pc_convergence, molecule, ex
             molecule_max_iterations, dt,
         )
         half = 0.5 * dt
-        _propagate_interval(molecule_max_iterations, half, molecule_pc_convergence, molecule, exc, logging.ERROR)
-        _propagate_interval(molecule_max_iterations, half, molecule_pc_convergence, molecule, exc, logging.ERROR)
+        middle = 0.5 * (_field(exc) + _field(end))
+        _propagate_interval(molecule_max_iterations, half, molecule_pc_convergence, molecule, exc, middle, logging.ERROR)
+        _propagate_interval(molecule_max_iterations, half, molecule_pc_convergence, molecule, middle, end, logging.ERROR)
 
-def _propagate_interval(molecule_max_iterations, dt, molecule_pc_convergence, molecule, exc, failure_level):
+def _propagate_interval(molecule_max_iterations, dt, molecule_pc_convergence, molecule, exc, exc_end, failure_level):
+    """One Magnus2 interval from the field ``exc`` at its start to ``exc_end`` at its end."""
+    _ensure_fock_has_field(molecule, exc)
+    exc_end = _field(exc_end)
     C_orth = molecule.rotate_coeff_to_orth(molecule.mf.mo_coeff)
     F_orth_p12dt = 2 * molecule.F_orth - molecule.F_orth_n12dt
     C_ao_pdt_old = None
@@ -121,7 +159,7 @@ def _propagate_interval(molecule_max_iterations, dt, molecule_pc_convergence, mo
 
         # 2) compute new Fock
         D_ao_pdt = molecule.mf.make_rdm1(mo_coeff=C_pdt, mo_occ=molecule.occ)
-        F_orth_pdt = molecule.get_F_orth(D_ao_pdt, exc)
+        F_orth_pdt = molecule.get_F_orth(D_ao_pdt, exc_end)
 
         # 3) only check convergence if we have a previous value
         if C_ao_pdt_old is not None:
@@ -141,6 +179,7 @@ def _propagate_interval(molecule_max_iterations, dt, molecule_pc_convergence, mo
                 molecule.mf.mo_coeff = C_pdt
                 molecule.D_ao = D_ao_pdt
                 molecule.F_orth = F_orth_pdt
+                molecule.F_orth_field = exc_end
                 molecule.F_orth_n12dt = F_orth_p12dt
                 if stalled and diff >= molecule_pc_convergence and not getattr(propagate, "_floor_logged", False):
                     logger.info(

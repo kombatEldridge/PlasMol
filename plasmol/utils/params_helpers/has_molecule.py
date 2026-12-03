@@ -49,8 +49,11 @@ def check(params):
                 raise ValueError(f"Invalid molecule position '{loc}'; must be a dictionary (ex. {'atom': 'O', 'coord': [0.0, 0.0, -0.1302052882]}).")
     if hasattr(self, 'molecule_propagator_str'):
         self.molecule_propagator_str = self.molecule_propagator_str.lower()
-        if self.molecule_propagator_str not in ['step', 'rk4', 'magnus2']:
-            raise ValueError(f"Unsupported propagator: {self.molecule_propagator_str}. Acceptable: step, rk4, magnus2.")
+        if self.molecule_propagator_str not in ['step', 'rk4', 'rk4_bm', 'magnus2']:
+            raise ValueError(
+                f"Unsupported propagator: {self.molecule_propagator_str}. "
+                "Acceptable: step, rk4, rk4_bm, magnus2."
+            )
     if not self.molecule_geometry_units in ['angstrom', 'bohr']:
         raise ValueError(f"Invalid 'molecule_geometry_units': '{self.molecule_geometry_units}'. Must be 'angstrom' or 'bohr'.")
     _BASIS_COORDS = {

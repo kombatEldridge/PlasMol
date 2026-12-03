@@ -101,6 +101,46 @@ def _plot_e_vs_p_by_component(fields, output_image_path=None):
     plt.close(fig)
 
 
+def _field_is_all_zero(field):
+    """True when every X, Y, and Z value in a loaded field CSV is exactly zero."""
+    df = field['df']
+    cols = [_COMPONENT_COLS[c] for c in _COMPONENTS if _COMPONENT_COLS[c] in df.columns]
+    if not cols or df.empty:
+        return False
+    return bool((df[cols].fillna(0.0) == 0.0).all().all())
+
+
+def _plot_single_by_component(field, output_image_path=None):
+    """Plot one field with one subplot per component (used for P when E is all zeros)."""
+    fig, axs = plt.subplots(3, 1, figsize=(6, 5), sharex='col', squeeze=False)
+
+    for row, component in enumerate(_COMPONENTS):
+        color = _COMPONENT_COLORS[component]
+        ax = axs[row, 0]
+        ax.plot(
+            field['df'][field['timestamp_col']],
+            field['df'][_COMPONENT_COLS[component]],
+            color=color,
+        )
+        ax.set_ylabel('Field Magnitude')
+        if row == 0:
+            ax.set_title(field['title'])
+        if row == 2:
+            ax.set_xlabel(field['timestamp_col'])
+        ax.text(
+            0.02, 0.95, f'{component}',
+            transform=ax.transAxes,
+            fontsize=10,
+            fontweight='bold',
+            color=color,
+            va='top',
+        )
+
+    plt.tight_layout()
+    _save_or_show(fig, output_image_path)
+    plt.close(fig)
+
+
 def _plot_e_p_fields_combined(fields, output_image_path=None):
     """Plot each field with x, y, and z components on a single subplot."""
     data_list = []
@@ -160,6 +200,10 @@ def plot_e_p_fields(fields, output_image_path=None, component_layout=None):
         If True, split the two-field E-vs-P plot by component. Defaults to True
         when exactly two fields are provided.
 
+    When exactly two fields are given, the first is taken to be the electric
+    field E. If every E component is zero at every time, only the second field
+    (the polarization P) is plotted, one subplot per component.
+
     Returns:
     None
     """
@@ -170,6 +214,17 @@ def plot_e_p_fields(fields, output_image_path=None, component_layout=None):
 
     if component_layout is None:
         component_layout = len(fields) == 2
+
+    if len(fields) == 2:
+        # fields is (E, P). If E is identically zero (e.g. a core-hole run with
+        # no applied field), plot only the molecule's response P.
+        e_field = _load_field_csv(*fields[0])
+        if _field_is_all_zero(e_field):
+            logger.info(
+                f"Electric field in {fields[0][0]} is all zeros; plotting only {fields[1][0]}."
+            )
+            _plot_single_by_component(_load_field_csv(*fields[1]), output_image_path)
+            return
 
     if component_layout and len(fields) == 2:
         _plot_e_vs_p_by_component(fields, output_image_path)

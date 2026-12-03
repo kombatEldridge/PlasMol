@@ -97,10 +97,13 @@ def check(params):
                 raise ValueError(
                     "Molecule source of type 'pulse' requires 'wavelength' or 'frequency' attribute."
                 )
-        if self.molecule_source_type.lower() not in ['pulse', 'kick', 'custom_shape']:
+        # QUANTUMSOURCE builds only these two shapes. 'custom_shape' there is a
+        # commented template, so accepting it here would fail later in the driver.
+        if self.molecule_source_type.lower() not in ['pulse', 'kick']:
             raise ValueError(
-                f"Molecule source must be of type 'pulse', 'kick', or 'custom_shape' "
-                f"and not '{self.molecule_source_type}'."
+                f"Molecule source must be of type 'pulse' or 'kick' "
+                f"and not '{self.molecule_source_type}'. A new shape must first be "
+                f"implemented in plasmol/quantum/sources.py (QUANTUMSOURCE)."
             )
         if (
             hasattr(self, 'molecule_source_additional_parameters')

@@ -14,7 +14,7 @@ Less common workflows (MO diagrams, core-hole survey, tuning, NP cross-sections,
 ## Driver selection
 
 ```bash
-python -m plasmol.main -f templates/template-<driver>.json -vv
+python -m plasmol.main templates/template-<driver>.json -vv
 ```
 
 If `settings.driver` is omitted:

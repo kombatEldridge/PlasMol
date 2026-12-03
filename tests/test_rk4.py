@@ -1,9 +1,8 @@
-"""RK4 is a unitary fourth-order step, and the field acts on the step it is given."""
+"""Classical rk4 freezes one Fock for the four stages. It is not the matrix exponential."""
 import math
 
 import numpy as np
 import pytest
-from scipy.integrate import solve_ivp
 from scipy.linalg import expm
 
 from plasmol.quantum.propagators.rk4 import propagate
@@ -24,14 +23,14 @@ class _MF:
 class _Molecule:
     """Orthogonal basis already, so AO and orthogonal coefficients are the same."""
 
-    def __init__(self, coeff, occ, fock, fock_orth=None):
+    def __init__(self, coeff, occ, fock, fock_orth=None, fock_field=None):
         self.mf = _MF(np.array(coeff, dtype=complex, copy=True))
         self.occ = np.asarray(occ, dtype=float)
         self._fock = fock
+        self.calls = []
         self.D_ao = self.mf.make_rdm1(mo_coeff=self.mf.mo_coeff, mo_occ=self.occ)
         self.F_orth = np.array(self.D_ao if fock_orth is None else fock_orth, dtype=complex, copy=True)
-        self.molecule_pc_convergence = 1e-12
-        self.molecule_max_iterations = 30
+        self.F_orth_field = None if fock_field is None else np.array(fock_field, dtype=float)
 
     def rotate_coeff_to_orth(self, coeff):
         return np.array(coeff, dtype=complex, copy=True)
@@ -40,15 +39,21 @@ class _Molecule:
         return np.array(coeff, dtype=complex, copy=True)
 
     def get_F_orth(self, D_ao, exc=None):
+        self.calls.append((np.array(D_ao, copy=True), None if exc is None else np.array(exc, dtype=float, copy=True)))
         return self._fock(np.asarray(D_ao), exc)
 
 
-def _electrons(molecule):
-    return float(np.trace(molecule.D_ao).real)
+def _taylor(coeff, fock, dt):
+    """One classical RK4 step of dC/dt = -i F C with F frozen."""
+    k1 = -1j * dt * (fock @ coeff)
+    k2 = -1j * dt * (fock @ (coeff + 0.5 * k1))
+    k3 = -1j * dt * (fock @ (coeff + 0.5 * k2))
+    k4 = -1j * dt * (fock @ (coeff + k3))
+    return coeff + (k1 / 6.0 + k2 / 3.0 + k3 / 3.0 + k4 / 6.0)
 
 
-def test_constant_fock_matches_expm_and_keeps_a_core_electron():
-    """A 40 Ha orbital at dt = 0.05 must phase by exp(-i ε dt), not lose its norm."""
+def test_constant_fock_matches_the_taylor_step_and_not_the_exponential():
+    """A 40 Ha orbital at dt = 0.05 is the degree-4 polynomial, which loses its norm."""
     energies = np.array([0.3, 40.0])
     fock = np.diag(energies).astype(complex)
 
@@ -56,91 +61,63 @@ def test_constant_fock_matches_expm_and_keeps_a_core_electron():
         return fock.copy()
 
     coeff = np.eye(2, dtype=complex)
-    molecule = _Molecule(coeff, occ=[1.0, 1.0], fock=fock_of, fock_orth=np.zeros((2, 2)))
+    molecule = _Molecule(coeff, occ=[1.0, 1.0], fock=fock_of, fock_orth=fock, fock_field=np.zeros(3))
     dt = 0.05
-    n_steps = 40
-    for _ in range(n_steps):
-        propagate(dt, molecule, exc=np.zeros(3))
+    propagate(dt, molecule, exc=np.zeros(3))
 
-    phase = np.exp(-1j * energies * dt * n_steps)
-    expected = coeff * phase
-    assert np.allclose(molecule.mf.mo_coeff, expected, atol=1e-10)
-    assert np.allclose(np.linalg.norm(molecule.mf.mo_coeff, axis=0), 1.0)
-    assert _electrons(molecule) == pytest.approx(2.0, abs=1e-12)
-    # The degree-4 Taylor step multiplies the 40 Ha column by ~0.745 per step.
+    expected = _taylor(coeff, fock, dt)
+    assert np.allclose(molecule.mf.mo_coeff, expected, atol=1e-12)
+    exact = coeff * np.exp(-1j * energies * dt)
+    assert not np.allclose(molecule.mf.mo_coeff[:, 1], exact[:, 1], atol=1e-3)
+    # The degree-4 Taylor factor for the 40 Ha column is well below 1.
     taylor_norm = abs(sum((-1j * 40.0 * dt) ** k / math.factorial(k) for k in range(5)))
-    assert taylor_norm ** n_steps < 1e-3
+    assert abs(molecule.mf.mo_coeff[1, 1]) == pytest.approx(taylor_norm, abs=1e-12)
+    assert taylor_norm < 0.8
 
 
 def test_field_of_this_call_drives_the_step():
-    """Stored F_orth has no field. exc must still move the occupied orbital."""
+    """A field-free stored Fock is rebuilt with exc before the stages."""
     h0 = np.array([[0.2, 0.0], [0.0, 0.8]], dtype=complex)
     dipole = np.array([[0.0, 1.0], [1.0, 0.0]], dtype=complex)
+    exc = np.array([0.0, 0.0, 2.0])
 
-    def fock_of(_density, exc):
-        field = 0.0 if exc is None else float(np.asarray(exc)[2])
-        return h0 + field * dipole
+    def fock_of(_density, field):
+        strength = 0.0 if field is None else float(np.asarray(field)[2])
+        return h0 + strength * dipole
 
-    occupied = np.array([1.0, 0.0], dtype=complex)
     coeff = np.eye(2, dtype=complex)
-    coeff[:, 0] = occupied
-    molecule = _Molecule(coeff, occ=[1.0, 0.0], fock=fock_of, fock_orth=h0)
+    molecule = _Molecule(coeff, occ=[1.0, 0.0], fock=fock_of, fock_orth=h0, fock_field=np.zeros(3))
     dt = 0.4
-    propagate(dt, molecule, exc=np.array([0.0, 0.0, 2.0]))
+    propagate(dt, molecule, exc=exc)
 
-    # Field-free evolution of an eigenstate only multiplies by a phase.
-    # The stored Fock is that field-free matrix; a step that ignored exc
-    # would keep this overlap at 1.
-    field_free = expm(-1j * dt * h0) @ occupied
-    overlap = abs(np.vdot(molecule.mf.mo_coeff[:, 0], field_free))
-    assert overlap < 0.95
-    assert _electrons(molecule) == pytest.approx(1.0, abs=1e-12)
+    driven = _taylor(coeff, h0 + 2.0 * dipole, dt)
+    assert np.allclose(molecule.mf.mo_coeff, driven, atol=1e-12)
+    # The first build is the frozen Fock, F[D(t), E(t)]. The second is the
+    # Fock stored for the next step. The field was held, so both see exc.
+    assert len(molecule.calls) == 2
+    np.testing.assert_allclose(molecule.calls[0][1], exc)
+    np.testing.assert_allclose(molecule.calls[1][1], exc)
 
 
-def test_nonlinear_step_is_fourth_order_and_norm_preserving():
-    h0 = np.array([[0.0, 0.4], [0.4, 0.7]], dtype=complex)
-    sz = np.array([[1.0, 0.0], [0.0, -1.0]], dtype=complex)
-    exc = np.array([0.0, 0.0, 0.4])
+def test_stored_fock_is_rebuilt_at_the_new_density_and_the_end_field():
+    """Matching F_orth_field skips the start rebuild. The end Fock still uses D(t+dt)."""
+    h0 = np.diag([0.2, 0.8]).astype(complex)
+    dipole = np.array([[0.0, 1.0], [1.0, 0.0]], dtype=complex)
+    exc = np.array([0.0, 0.0, 1.0])
+    nxt = np.array([0.0, 0.0, -0.4])
 
     def fock_of(density, field):
         strength = 0.0 if field is None else float(np.asarray(field)[2])
-        shift = 0.35 * np.array(
-            [
-                [density[0, 0].real, 0.2 * density[0, 1]],
-                [0.2 * density[1, 0], density[1, 1].real],
-            ],
-            dtype=complex,
-        )
-        shift = 0.5 * (shift + shift.conj().T)
-        return h0 + shift + strength * sz
+        return h0 + strength * dipole + float(density[0, 0].real) * np.eye(2)
 
-    energies, vectors = np.linalg.eigh(h0.real)
-    coeff0 = vectors.astype(complex)
-    orb0 = coeff0[:, 0].copy()
+    coeff = np.eye(2, dtype=complex)
+    start = fock_of(np.outer(coeff[:, 0], coeff[:, 0].conj()), exc)
+    molecule = _Molecule(coeff, occ=[1.0, 0.0], fock=fock_of, fock_orth=start, fock_field=exc)
+    propagate(0.2, molecule, exc=exc, exc_next=nxt)
 
-    def rhs(_time, state):
-        orbital = state[:2] + 1j * state[2:]
-        density = np.outer(orbital, orbital.conj())
-        derivative = -1j * (fock_of(density, exc) @ orbital)
-        return np.concatenate([derivative.real, derivative.imag])
-
-    total = 1.0
-    solution = solve_ivp(
-        rhs, (0.0, total), np.concatenate([orb0.real, orb0.imag]),
-        method="DOP853", rtol=1e-12, atol=1e-12,
-    )
-    reference = solution.y[:2, -1] + 1j * solution.y[2:, -1]
-
-    def error_at(dt):
-        molecule = _Molecule(coeff0, occ=[1.0, 0.0], fock=fock_of, fock_orth=h0)
-        for _ in range(int(round(total / dt))):
-            propagate(dt, molecule, exc=exc)
-        assert _electrons(molecule) == pytest.approx(1.0, abs=1e-12)
-        assert np.linalg.norm(molecule.mf.mo_coeff[:, 0]) == pytest.approx(1.0, abs=1e-12)
-        return np.linalg.norm(molecule.mf.mo_coeff[:, 0] - reference)
-
-    coarse = error_at(0.1)
-    fine = error_at(0.05)
-    assert fine < 1e-8
-    # Global error of a 4th-order method drops by 16 when the step is halved.
-    assert 12.0 < coarse / fine < 22.0
+    assert len(molecule.calls) == 1
+    np.testing.assert_allclose(molecule.calls[0][1], nxt)
+    # Not the density the step started from.
+    assert not np.isclose(molecule.calls[0][0][0, 0].real, 1.0)
+    np.testing.assert_allclose(molecule.F_orth_field, nxt)
+    np.testing.assert_allclose(molecule.F_orth, fock_of(molecule.D_ao, nxt))

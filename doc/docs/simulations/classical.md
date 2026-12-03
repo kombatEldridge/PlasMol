@@ -33,7 +33,7 @@ Copy and edit:
 
 ```bash
 cp templates/template-classical.json my_run.json
-python -m plasmol.main -f my_run.json -vv -l run.log
+python -m plasmol.main my_run.json -vv -l run.log
 ```
 
 Source (repo path): `templates/template-classical.json`

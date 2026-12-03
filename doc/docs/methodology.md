@@ -449,9 +449,63 @@ Because part of $F\!\left(t_n+\frac{\Delta t}{2}\right)$ depends on the unknown 
    $\bigl\|\phi^{(k+1)}(t_{n+1})-\phi^{(k)}(t_{n+1})\bigr\|<\epsilon$
    (user tolerance), accept
    $F\!\left(t_n+\frac{\Delta t}{2}\right)=F^{(k+1)}\!\left(t_n+\frac{\Delta t}{2}\right)$;
-   otherwise continue iterating.
+   otherwise continue iterating. In the code the norm is the root-mean-square change per element of the AO orbital coefficients, so $\epsilon$ (`pc_convergence`) does not grow with the basis. After eight or more checks, a step whose change has stopped decreasing at a roundoff floor (below $\max(10\epsilon, 10^{-8})$) is also accepted, and this is logged once.
 
-Through this procedure the orbitals advance one time step. For larger systems, a larger $\Delta t$ saves cost; a fourth-order Magnus propagator can allow larger steps without sacrificing accuracy, but second-order Magnus is sufficient for systems typically studied with PlasMol. PlasMol also exposes **RK4** and simple **step** propagators as alternatives.
+### How the external field enters each Magnus2 step
+
+The Fock matrices at the two ends of the step each carry their own field, $F(t_n)=F\bigl[\mathbf{D}(t_n),\mathbf{E}(t_n)\bigr]$ and $F^{(k+1)}(t_{n+1})=F\bigl[\mathbf{D}^{(k+1)}(t_{n+1}),\mathbf{E}(t_{n+1})\bigr]$, so the corrector average in step (d) is a trapezoid in the field as well as in the density. Two details of the implementation (`plasmol/quantum/propagators/magnus2.py`) keep this consistent.
+
+- **The start-of-step Fock uses this step's field.** The stored Fock records the field it was built with. If that field differs from $\mathbf{E}(t_n)$, the Fock is rebuilt from $\mathbf{D}(t_n)$ before the step starts. A previous step that ended at $\mathbf{E}(t_n)$ already stored the right matrix, so no rebuild is needed. Without this, the midpoint would use a Fock built with the previous step's field, and the field would lag the density by one step.
+- **$\mathbf{E}(t_{n+1})$ is taken from the known source.** In a standalone RT-TDDFT run with a smooth pulse, the whole source field is computed on the time grid before propagation starts (see `_within_step_fields` in `plasmol/drivers/quantum.py`). $\mathbf{E}(t_{n+1})$ is then the next sample of that field. Before using it, the driver checks that the stored field matches the pulse formula. If it does not, it logs a warning and falls back to holding the field.
+
+With both, Magnus2 is second order in $\Delta t$ under a time-dependent field. When $\mathbf{E}(t_{n+1})$ is not available, the field is held at $\mathbf{E}(t_n)$ over the step, which makes the field part of the step only first order. That happens in three cases:
+
+- a $\delta$-kick, where holding the field is intended so the impulse stays $\kappa\,\Delta t$;
+- a run with no source;
+- the coupled PlasMol (Meep) run, where Meep has not yet produced the field at $t_{n+1}$ when the molecule steps.
+
+If the predictor–corrector does not converge within `max_iterations`, the step is restored and retried once as two half steps of $\Delta t/2$. The field halfway through is taken as the average $\tfrac{1}{2}\bigl[\mathbf{E}(t_n)+\mathbf{E}(t_{n+1})\bigr]$. The first half step does not extrapolate from the previous midpoint Fock, which belongs to a step of length $\Delta t$; it starts from the current Fock instead. If a half step also fails to converge, the error is raised and the run stops.
+
+Through this procedure the orbitals advance one time step. For larger systems, a larger $\Delta t$ saves cost; a fourth-order propagator can allow larger steps without sacrificing accuracy, but second-order Magnus is sufficient for systems typically studied with PlasMol. PlasMol also exposes three alternatives.
+
+### The `rk4`, `rk4_bm`, and `step` propagators
+
+**`rk4`** is classical fourth-order Runge–Kutta with the Fock frozen over the step, the same layout as TIDES (`src/tides/rt_integrators.py`). All four stages share $F(t_n)=F\bigl[\mathbf{D}(t_n),\mathbf{E}(t_n)\bigr]$:
+
+$$
+\begin{aligned}
+k_1 &= -\mathrm{i}\,\Delta t\, F(t_n)\, C(t_n), \\
+k_2 &= -\mathrm{i}\,\Delta t\, F(t_n)\, \bigl(C(t_n)+\tfrac12 k_1\bigr), \\
+k_3 &= -\mathrm{i}\,\Delta t\, F(t_n)\, \bigl(C(t_n)+\tfrac12 k_2\bigr), \\
+k_4 &= -\mathrm{i}\,\Delta t\, F(t_n)\, \bigl(C(t_n)+k_3\bigr), \\
+C(t_{n+1}) &= C(t_n) + \tfrac16 k_1 + \tfrac13 k_2 + \tfrac13 k_3 + \tfrac16 k_4.
+\end{aligned}
+$$
+
+The density is not rebuilt between stages. For a constant Hermitian Fock this is the degree-4 Taylor polynomial of $\exp(-\mathrm{i}\,\Delta t\,F)$, not the exponential, so the orbital norm is not preserved. The matrix stored for the next step is $F\bigl[\mathbf{D}(t_{n+1}),\mathbf{E}(t_{n+1})\bigr]$ when that field is known, and $\mathbf{E}(t_n)$ held over the step otherwise.
+
+**`rk4_bm`** is the fourth-order commutator-free exponential of Blanes and Moan,
+
+$$
+\phi_i(t_{n+1})
+=
+\exp\!\bigl(-\mathrm{i}\,\Delta t\,(a_{11}F_1+a_{12}F_2)\bigr)\,
+\exp\!\bigl(-\mathrm{i}\,\Delta t\,(a_{12}F_1+a_{11}F_2)\bigr)\,
+\phi_i(t_n),
+\qquad
+a_{11}=\frac{3-2\sqrt{3}}{12},\;
+a_{12}=\frac{3+2\sqrt{3}}{12},
+$$
+
+where $F_1$ and $F_2$ are the Fock matrices at the two Gauss nodes $t_n+c_{1,2}\Delta t$, $c_{1,2}=\tfrac12\mp\tfrac{\sqrt3}{6}$. Each is built from the density at its node and the field at its node, and a predictor–corrector iterates the pair until it settles (same `pc_convergence` and `max_iterations`, with the same half-step retry). In a standalone run with a smooth pulse, the driver evaluates the pulse at the two nodes, which keeps the step fourth order. With only $\mathbf{E}(t_{n+1})$ the node fields are interpolated on a straight line (second order), and in the cases listed above the field is held over the step.
+
+**`step`** is the modified-midpoint unitary transformation (MMUT) leapfrog,
+
+$$
+C(t_{n+1})=\exp\!\bigl(-2\mathrm{i}\,\Delta t\,F(t_n)\bigr)\,C(t_{n-1}),
+$$
+
+with one exponential-Euler step at $t=0$. It has no predictor–corrector. Even and odd steps form two interleaved chains, so a one-sample kick would drive only one of them and leave a mode at the Nyquist frequency. On the steps where a kick switches on and off, the driver asks for a self-starting step instead, $C(t_{n+1})=\exp\!\bigl(-\mathrm{i}\,\Delta t\,\tfrac12[F(t_n)+\tilde F(t_{n+1})]\bigr)\,C(t_n)$, with $\tilde F(t_{n+1})$ from an exponential-Euler predictor.
 
 ---
 
@@ -500,6 +554,8 @@ S(\omega)
 $$
 
 where $c$ is the speed of light. $S(\omega)$ yields a stick-like spectrum of discrete peaks.
+
+In the code (`plasmol/drivers/custom_drivers/absorption/spectrum.py`) the dressing is $-\frac{4\pi\omega}{3c}\sum_i\operatorname{Im}\tilde{\mu}_{\mathrm{ind},i}(\omega)$: the sign follows its discrete transform, and the result is not divided by $\kappa$, so un-normalized values scale with the kick strength. See [Fourier Spectra](fourier.md) for the formulas as implemented.
 
 **Artificial (post-processing) broadening** damps the time signal before the transform:
 

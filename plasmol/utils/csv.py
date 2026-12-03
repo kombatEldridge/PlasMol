@@ -99,3 +99,66 @@ def read_field_csv(file_path):
             y.append(float(row[2]))
             z.append(float(row[3]))
     return time_values, x, y, z
+
+def truncate_csv(filename, t_max, decimals=12):
+    """
+    Drop data rows stamped after ``t_max`` and repeated timestamps.
+
+    Comment lines, the blank separator, and the ``Timestamps`` header row are
+    kept as written. Of the rows after the header, a row is kept when its
+    timestamp is at most ``t_max`` (within half a unit of the last rounding
+    decimal) and no earlier row carried the same timestamp. Order is kept.
+
+    Resume uses this so a CSV holds each sample once, ending where the
+    checkpointed state ends, before the run appends from there.
+
+    Parameters:
+    filename : str
+        Path to the CSV file. A missing file is left alone.
+    t_max : float
+        Last timestamp to keep, in atomic units.
+    decimals : int
+        Rounding of the timestamps in the file.
+
+    Returns:
+    int or None
+        Number of rows dropped, or None when the file does not exist.
+    """
+    if not os.path.exists(filename):
+        return None
+    tol = 0.5 * 10.0 ** (-int(decimals))
+    with open(filename, 'r', newline='') as file:
+        lines = file.readlines()
+
+    kept = []
+    seen = set()
+    dropped = 0
+    in_data = False
+    for line in lines:
+        if not in_data:
+            kept.append(line)
+            if line.startswith("Timestamps"):
+                in_data = True
+            continue
+        cells = line.split(',')
+        try:
+            stamp = float(cells[0])
+        except ValueError:
+            # Blank or malformed line: not a sample, keep it out of the data.
+            if line.strip():
+                dropped += 1
+            continue
+        key = round(stamp, int(decimals))
+        if stamp > t_max + tol or key in seen:
+            dropped += 1
+            continue
+        seen.add(key)
+        kept.append(line)
+
+    if dropped:
+        with open(filename, 'w', newline='') as file:
+            file.writelines(kept)
+        logging.getLogger("main").info(
+            f"Trimmed {dropped} row(s) from {filename} (repeated timestamps or rows after t = {t_max} au)."
+        )
+    return dropped

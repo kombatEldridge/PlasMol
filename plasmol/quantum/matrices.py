@@ -3,10 +3,12 @@
 
 Restores the molecule from a checkpoint if present.
     The checkpoint saves the orbitals after a step and labels them with the time
-    that step started. It does not save ``F_orth``. Magnus propagates the next
-    step with the Fock of that restored density and the field at the label,
-    ``E(checkpoint_time)``, not the field one step later. RK4 and the step
-    propagator rebuild the Fock from the density and the field of the call.
+    that step started, so the orbitals are at ``checkpoint_time + dt``. It does
+    not save ``F_orth``. The restored ``F_orth`` is F[D, E(checkpoint_time + dt)],
+    the density and field at the time the orbitals are at, which is the Fock
+    Magnus starts its next step from. ``F_orth_field`` records that field.
+    RK4 and the step propagator rebuild the Fock from the density and the
+    field of the call.
 
     Magnus keeps the saved midpoint Fock. The step propagator keeps ``C_orth_ndt``,
     the orthonormal coefficients one step behind the saved orbitals, or ``None``
@@ -42,8 +44,12 @@ def _direction_has_checkpoint(molecule):
     return direction not in skipped
 
 
-def _field_at_checkpoint(molecule, suffix):
-    """Field sample at the checkpoint label. ``molecule_source_field`` matches ``times``."""
+def _field_at_restored_state(molecule, suffix):
+    """Field sample one step after the checkpoint label, where the saved orbitals are.
+
+    ``molecule_source_field`` matches ``times``. A checkpoint on the last
+    sample has no later sample, and takes the last one (no step follows it).
+    """
     checkpoint_time = float(molecule.values_from_checkpoint[f"checkpoint_time{suffix}"])
     times = np.asarray(molecule.times, dtype=float)
     matches = np.flatnonzero(np.isclose(times, checkpoint_time, rtol=0.0, atol=1e-12))
@@ -52,17 +58,22 @@ def _field_at_checkpoint(molecule, suffix):
             f"Checkpoint time {checkpoint_time} au is not one sample on the time grid "
             f"({times[0]} .. {times[-1]} au, {times.size} samples)."
         )
-    return np.asarray(molecule.molecule_source_field[int(matches[0])])
+    index = min(int(matches[0]) + 1, times.size - 1)
+    return np.asarray(molecule.molecule_source_field[index], dtype=float)
 
 
 def initialize_density_and_fock(molecule):
     """Set ``D_ao_0``, ``D_ao``, ``F_orth``, and the propagator extras.
 
-    On resume, ``F_orth`` includes ``E(checkpoint_time)``. Magnus uses that matrix
-    on the next step. RK4 and the step propagator do not: each rebuilds F from the
-    field of the call. The midpoint Fock and the lagged step coefficients are
-    copied from the checkpoint, not rebuilt. A fresh run builds a field-free Fock
-    and leaves ``C_orth_ndt`` unset until the first step.
+    On resume, ``F_orth`` is built from the restored density and the field at
+    ``checkpoint_time + dt``, the time the saved orbitals are at. Magnus and
+    classical ``rk4`` start the next step from that matrix. ``rk4_bm`` and the
+    step propagator do not use it: each rebuilds F from the field of the call.
+    The midpoint Fock and the lagged step coefficients are copied from the
+    checkpoint, not rebuilt. A fresh run builds a field-free Fock and leaves
+    ``C_orth_ndt`` unset until the first step. ``F_orth_field`` is the field
+    ``F_orth`` was built with; Magnus and ``rk4`` rebuild it when a step's
+    field differs.
     """
     if _direction_has_checkpoint(molecule):
         suffix = _checkpoint_suffix(molecule)
@@ -70,10 +81,13 @@ def initialize_density_and_fock(molecule):
         molecule.D_ao_0 = saved[f"D_ao_0{suffix}"]
         molecule.mf.mo_coeff = saved[f"mo_coeff{suffix}"]
         molecule.D_ao = molecule.mf.make_rdm1(mo_occ=molecule.occ)
-        # The finished step stored F[D(t+dt), E(t)] and the checkpoint labeled it t.
-        # Magnus propagates with that Fock, so this rebuild uses E(checkpoint_time).
-        # RK4 and the step propagator ignore the result and rebuild from the call.
-        molecule.F_orth = molecule.get_F_orth(molecule.D_ao, _field_at_checkpoint(molecule, suffix))
+        # The orbitals are at checkpoint_time + dt; the next step starts there,
+        # so Magnus and classical rk4 need F[D(t+dt), E(t+dt)]. An uninterrupted
+        # run holds the same matrix at that point. rk4_bm and the step
+        # propagator rebuild from the call.
+        field = _field_at_restored_state(molecule, suffix)
+        molecule.F_orth = molecule.get_F_orth(molecule.D_ao, field)
+        molecule.F_orth_field = field
         propagator = molecule.molecule_propagator_str
         if propagator == "magnus2":
             molecule.F_orth_n12dt = saved[f"F_orth_n12dt{suffix}"]
@@ -89,6 +103,7 @@ def initialize_density_and_fock(molecule):
         molecule.D_ao = molecule.D_ao_0
 
     molecule.F_orth = molecule.get_F_orth(molecule.D_ao)
+    molecule.F_orth_field = np.zeros(3)
     if molecule.molecule_propagator_str == "magnus2":
         molecule.F_orth_n12dt = molecule.F_orth
     elif molecule.molecule_propagator_str == "step":

@@ -7,7 +7,7 @@
 [![GitHub Issues](https://img.shields.io/github/issues/kombatEldridge/PlasMol.svg)](https://github.com/kombatEldridge/PlasMol/issues)
 [![GitHub Stars](https://img.shields.io/github/stars/kombatEldridge/PlasMol.svg?style=social)](https://github.com/kombatEldridge/PlasMol/stargazers)
 
-**Current version: v1.2.0 (July 2026)**
+**Current version: v1.3.0 (November 2026)**
 
 Read the full documentation: [https://kombateldridge.github.io/PlasMol/](https://kombateldridge.github.io/PlasMol/)
 
@@ -23,7 +23,7 @@ PlasMol supports three primary modes (additional workflows are available through
 
 The driver is inferred from your JSON input (`molecule` only → quantum, `plasmon` only → classical, both → plasmol), or you can set `"driver"` explicitly in `settings`.
 
-## Key Features (v1.2.0)
+## Key Features (v1.3.0)
 
 - **Core-hole dynamics** (`molecule.core_hole` on quantum / absorption) for sudden SCH and DCH with MO occupation tracking; `driver: "core_hole"` surveys candidate MOs by atom index and PySCF shell.
 - **Absorption polarization modes** (`full` without an NP; `parallel` / `perpendicular` / `single` with an NP) for orientation-resolved hybrid spectra with vacuum \(E_{inc}\) deconvolution.
@@ -31,7 +31,7 @@ The driver is inferred from your JSON input (`molecule` only → quantum, `plasm
 - **Custom drivers** for Fourier absorption spectra, MO comparison, NP/plasmon cross-sections, and user-defined workflows.
 - **Lopata CAP broadening** (static and dynamic) with automatic tuning of LRC parameters and vacuum level.
 - **Checkpoint/restart** for long quantum simulations.
-- **Propagators**: Magnus2 (default), RK4, or step for RT-TDDFT.
+- **Propagators**: Magnus2 (default), classical RK4 (frozen Fock, as in TIDES), `rk4_bm` (a fourth-order commutator-free exponential), or step (modified-midpoint leapfrog) for RT-TDDFT.
 - **Outputs**: CSVs for fields and dipoles, PNG/GIF field evolution, absorption spectra, MO diagrams, and checkpoints.
 
 ## Quick Start
@@ -66,21 +66,24 @@ python -m plasmol.main --help
 python -m plasmol.main --describe | head -30
 ```
 
+`pip install -e .` also installs a `plasmol` command; `plasmol input.json` is the same as `python -m plasmol.main input.json`.
+
 ### Basic Usage
 
 PlasMol is controlled by a single **JSON input file**. Example templates live in `templates/`.
 
 ```bash
-python -m plasmol.main -f templates/template-plasmol-MAIN.json -vv -l plasmol.log
+python -m plasmol.main templates/template-plasmol-MAIN.json -vv -l plasmol.log
 ```
 
 **Common CLI options:**
 
 | Flag | Description |
 |------|-------------|
-| `-f`, `--input` | Path to JSON input file |
+| `input` (positional) | Path to JSON input file (a `.npz` here is treated as `--checkpoint`) |
 | `-l`, `--log` | Log file path (default: terminal) |
-| `-v`, `-vv` | Verbosity (`-v` = INFO, `-vv` = DEBUG) |
+| `-v` | Verbosity: INFO by default; `-v` (or `-vv`) = DEBUG |
+| `-c`, `--checkpoint` | Restore the files in a checkpoint `.npz` and exit (see [Checkpointing](doc/docs/checkpointing.md)) |
 | `--describe` | Print all supported parameters with types, defaults, and units |
 
 Explore the full parameter schema:
@@ -151,7 +154,7 @@ For step-by-step walkthroughs (classical, quantum, absorption spectra, hybrid, M
 | [Theory & Methodology](doc/docs/methodology.md) | Hybrid FDTD–RT-TDDFT coupling loop |
 | [Custom Drivers](doc/docs/custom_drivers.md) | Building and registering custom workflows |
 | [Contributing](doc/docs/contributing.md) | Extension points, code style, PR process |
-| [About](doc/docs/about.md) | Version history, citation, contact |
+| [Introduction](doc/docs/introduction.md) | Release history, citation, contact |
 
 ## Contributing
 
@@ -166,7 +169,7 @@ There is no formal journal publication yet. If you use PlasMol in your work, ple
   author = {Brinton King Eldridge},
   title = {PlasMol: Simulating Plasmon-Molecule Interactions},
   url = {https://github.com/kombatEldridge/PlasMol},
-  version = {1.2.0},
+  version = {1.3.0},
   year = {2026}
 }
 ```

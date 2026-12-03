@@ -25,7 +25,7 @@ Molecule source requires full kick/pulse fields (unlike Fourier minimal kick def
 ## Typical outputs
 
 - `field_e.csv` / `field_p.csv` — drive and induced dipole
-- `output.png` (or `spectra_e_vs_p_filepath`) — E vs μ plot
+- `field_e_vs_p.png` (or `spectra_e_vs_p_filepath`) — E vs μ plot; only μ when the field is zero at every time (e.g. a field-free core hole)
 - Optional `checkpoint.npz` during the run. A successful finish keeps `final-checkpoint.npz` and removes the periodic snapshot.
 
 ## Template
@@ -34,7 +34,7 @@ Copy and edit:
 
 ```bash
 cp templates/template-quantum.json my_run.json
-python -m plasmol.main -f my_run.json -vv -l run.log
+python -m plasmol.main my_run.json -vv -l run.log
 ```
 
 Source (repo path): `templates/template-quantum.json`

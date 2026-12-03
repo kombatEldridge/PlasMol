@@ -8,7 +8,7 @@ $$
 \alpha_{\mathrm{eff}}(\omega)\,\mathbf{E}_{\mathrm{inc}}.
 $$
 
-The construction is the classical Gersten–Nitzan / image-multipole framework. Full derivation notes live in the repository under `jobs/model2_quasistatic_sphere/effective_polarizability_derivation.pdf` (source: `.tex`). This page is **math and methodology only**; comparison of the model to PlasMol hybrid Fourier spectra is discussed in [Theory & Methodology](../methodology.md#validation-against-an-analytically-soluble-model).
+The construction is the classical Gersten–Nitzan / image-multipole framework. Full derivation notes live in the repository under `jobs/model2_quasistatic_sphere/effective_polarizability_derivation.pdf` (source: `.tex`). This page is **math and methodology only**; comparison of the model to PlasMol hybrid Fourier spectra is discussed in [Theory & Methodology](methodology.md#validation-against-an-analytically-soluble-model).
 
 ---
 
@@ -181,7 +181,7 @@ Within that domain the model is **analytically soluble** once $\varepsilon_m(\om
 
 ## See also
 
-- [Theory & Methodology](../methodology.md#validation-against-an-analytically-soluble-model) — alignment of PlasMol hybrid spectra with this model
+- [Theory & Methodology](methodology.md#validation-against-an-analytically-soluble-model) — alignment of PlasMol hybrid spectra with this model
 - [Fourier Spectra](fourier.md) — hybrid $\mu/E_{\mathrm{inc}}$ and parallel / perpendicular modes
 - [Hybrid absorption observables](observables.md) — $\sigma_m$, $A_{\mathrm{diss}}$, $A_{\mathrm{raw}}$ relative to $E_{\mathrm{loc}}$ vs $E_{\mathrm{inc}}$
-- [Theory & Methodology](../methodology.md) — self-consistent FDTD–RT-TDDFT loop
+- [Theory & Methodology](methodology.md) — self-consistent FDTD–RT-TDDFT loop

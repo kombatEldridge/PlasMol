@@ -11,8 +11,7 @@ img/
 mcp_runs/
 plasmol.egg-info
 .grok/
+*cache*
 **/private/
 doc/_build/
-
-# Campaign inputs and run output. Kept on disk, not in the repository.
 jobs/

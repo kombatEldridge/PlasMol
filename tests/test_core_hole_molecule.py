@@ -121,14 +121,39 @@ def test_dch_stays_rks_and_charge(tmp_path):
     assert occ[0] == 0
 
 
-def test_sch_increments_spin(tmp_path):
+def test_sch_default_removes_alpha_and_sets_spin_from_occupations(tmp_path):
+    # Legacy {"0": 1} removes the alpha electron: H2+ with N_alpha=0, N_beta=1,
+    # so PySCF spin (N_alpha - N_beta) is -1, not +1.
     params = _h2_core_hole_params(tmp_path, {"0": 1}, "sch.csv")
     mol = MOLECULE(params)
     assert mol.mf.mol.charge == 1
-    assert mol.mf.mol.spin == 1
+    assert mol.mf.mol.spin == -1
+    assert tuple(mol.mf.mol.nelec) == (0, 1)
     occ = np.asarray(mol.mf.mo_occ)
     assert occ[0][0] == 0
     assert occ[1][0] > 0  # beta still occupied for closed-shell parent
+
+
+def test_sch_beta_label_removes_beta(tmp_path):
+    params = _h2_core_hole_params(tmp_path, {"0": "beta"}, "sch_beta.csv")
+    mol = MOLECULE(params)
+    assert mol.is_open_shell is True
+    assert mol.mf.mol.charge == 1
+    assert mol.mf.mol.spin == 1
+    assert tuple(mol.mf.mol.nelec) == (1, 0)
+    occ = np.asarray(mol.mf.mo_occ)
+    assert occ[0][0] == 1
+    assert occ[1][0] == 0
+    assert _electron_count(mol, mol._core_hole_dm0) == pytest.approx(1.0, abs=1e-8)
+
+
+def test_dch_spin_list_matches_integer_two(tmp_path):
+    legacy = MOLECULE(_h2_core_hole_params(tmp_path, {"0": 2}, "dch_int.csv"))
+    labelled = MOLECULE(_h2_core_hole_params(tmp_path, {"0": ["beta", "alpha"]}, "dch_list.csv"))
+    assert isinstance(labelled.mf, dft.rks.RKS)
+    assert labelled.mf.mol.charge == legacy.mf.mol.charge == 2
+    assert labelled.mf.mol.spin == legacy.mf.mol.spin == 0
+    assert np.array_equal(np.asarray(labelled.mf.mo_occ), np.asarray(legacy.mf.mo_occ))
 
 
 def test_out_of_range_mo_raises(tmp_path):
@@ -241,8 +266,49 @@ def test_uks_double_hole_zeroes_both_spins(li_atom_molecule):
     assert occ[1, 0] == 0
     assert occ[0, 1] == 1
     assert mol.mf.mol.spin == parent_spin
+    assert tuple(mol.mf.mol.nelec) == (1, 0)
     assert mol.mf.mol.charge == 2
     assert _electron_count(mol, mol._core_hole_dm0) == pytest.approx(1.0, abs=1e-8)
+
+
+@pytest.mark.parametrize(
+    "spins, expected_spin, expected_nelec",
+    [
+        ([0], 0, (1, 1)),   # alpha 1s hole: 1s(b) 2s(a) left, singlet-like
+        ([1], 2, (2, 0)),   # beta 1s hole: 1s(a) 2s(a) left, triplet
+    ],
+)
+def test_uks_single_hole_spin_follows_removed_channel(li_atom_molecule, spins, expected_spin, expected_nelec):
+    mol = li_atom_molecule
+    assert mol.mf.mol.spin == 1  # Li doublet parent
+
+    remove_core_electrons(mol, {0: 1}, {0: spins})
+
+    occ = np.asarray(mol.mf.mo_occ)
+    assert occ[spins[0], 0] == 0
+    assert occ[1 - spins[0], 0] == 1
+    assert mol.mf.mol.charge == 1
+    assert mol.mf.mol.spin == expected_spin
+    assert tuple(mol.mf.mol.nelec) == expected_nelec
+    assert _electron_count(mol, mol._core_hole_dm0) == pytest.approx(2.0, abs=1e-8)
+
+
+def test_uks_rejects_hole_in_empty_spin_channel(li_atom_molecule):
+    # Li 2s is occupied in alpha only; a beta 2s hole is impossible.
+    mol = li_atom_molecule
+    occ_before = np.asarray(mol.mf.mo_occ).copy()
+    charge, spin = mol.mf.mol.charge, mol.mf.mol.spin
+    with pytest.raises(ValueError, match="empty in the β channel"):
+        remove_core_electrons(mol, {1: 1}, {1: [1]})
+    assert np.array_equal(np.asarray(mol.mf.mo_occ), occ_before)
+    assert (mol.mf.mol.charge, mol.mf.mol.spin) == (charge, spin)
+
+
+def test_remove_core_electrons_rejects_mismatched_spin_dict(li_atom_molecule):
+    with pytest.raises(ValueError, match="same MOs"):
+        remove_core_electrons(li_atom_molecule, {0: 1}, {1: [0]})
+    with pytest.raises(ValueError, match="do not match"):
+        remove_core_electrons(li_atom_molecule, {0: 2}, {0: [0]})
 
 
 def test_sudden_dch_keeps_neutral_orbitals_and_energy(tmp_path, h2_closed_shell_molecule):
@@ -255,8 +321,7 @@ def test_sudden_dch_keeps_neutral_orbitals_and_energy(tmp_path, h2_closed_shell_
 
 
 def test_rks_rejects_single_and_two_site_holes(tmp_path):
-    # Four electrons: a two-site map sets spin to 2 and charge to 2, and H2
-    # has no beta electron left, so mol.build dies before the RKS guard.
+    # Be (four electrons) built as RKS: single and two-site holes need UKS.
     cfg = {
         "settings": {"dt": 0.5, "t_end": 1.0, "driver": "quantum"},
         "molecule": {
@@ -293,16 +358,11 @@ def test_rks_rejects_single_and_two_site_holes(tmp_path):
             remove_core_electrons(mol, removal)
         assert np.array_equal(np.asarray(mol.mf.mo_occ), occ_before)
         assert _electron_count(mol) == pytest.approx(electrons_before)
-        # The guard raises after charge and spin are bumped. Put them back so
-        # the next removal still sees the neutral parent.
-        mol.mf.mol.charge = charge
-        mol.mf.mol.spin = spin
-        mol.mf.mol.build(False, False)
+        # The guard runs before charge and spin are touched.
+        assert (mol.mf.mol.charge, mol.mf.mol.spin) == (charge, spin)
 
 
-def test_two_site_hole_clears_alpha_only_and_projects_per_spin(tmp_path):
-    # Be has four electrons, so charge +2 and spin +2 still has a non-negative
-    # beta count. Li does not: mol.build rejects spin 3 with one electron left.
+def _be_two_site_molecule(tmp_path, mo_removal):
     cfg = {
         "settings": {"dt": 0.2, "t_end": 0.4, "driver": "quantum"},
         "molecule": {
@@ -321,7 +381,7 @@ def test_two_site_hole_clears_alpha_only_and_projects_per_spin(tmp_path):
                 "component": "z",
             },
             "core_hole": {
-                "mo_removal_index_dict": {"0": 1, "1": 1},
+                "mo_removal_index_dict": mo_removal,
                 "mo_occ_filepath": str(tmp_path / "be_occ.csv"),
             },
         },
@@ -332,12 +392,19 @@ def test_two_site_hole_clears_alpha_only_and_projects_per_spin(tmp_path):
     }
     jp = tmp_path / "be.json"
     jp.write_text(json.dumps(cfg))
-    mol = MOLECULE(PARAMS(Namespace(input=str(jp), verbose=0, log=None, checkpoint=None)))
+    return MOLECULE(PARAMS(Namespace(input=str(jp), verbose=0, log=None, checkpoint=None)))
+
+
+def test_two_site_hole_clears_alpha_only_and_projects_per_spin(tmp_path):
+    # Legacy {"0": 1, "1": 1} removes alpha from both MOs: Be2+ with
+    # N_alpha=0, N_beta=2, so spin (N_alpha - N_beta) is -2.
+    mol = _be_two_site_molecule(tmp_path, {"0": 1, "1": 1})
 
     occ = np.asarray(mol.mf.mo_occ)
     assert mol.is_open_shell is True
     assert mol.mf.mol.charge == 2
-    assert mol.mf.mol.spin == 2
+    assert mol.mf.mol.spin == -2
+    assert tuple(mol.mf.mol.nelec) == (0, 2)
     assert occ[0, 0] == 0 and occ[0, 1] == 0
     assert occ[1, 0] == 1
     projected = mo_density_from_ao(mol)
@@ -406,3 +473,28 @@ def test_zero_source_skips_propagation_unless_core_hole_or_drive_already_fired(t
     assert len(made) == n_steps
     dipole = _dipole_rows(params.field_p_filepath)
     assert [row[3] for row in dipole] == pytest.approx([0.0] + [1.0] * (len(dipole) - 1))
+
+
+@pytest.mark.parametrize(
+    "mo_removal, emptied, expected_spin",
+    [
+        ({"0": "alpha", "1": "beta"}, [(0, 0), (1, 1)], 0),
+        ({"0": "b", "1": "a"}, [(1, 0), (0, 1)], 0),
+        ({"0": "beta", "1": "beta"}, [(1, 0), (1, 1)], 2),
+    ],
+)
+def test_two_site_hole_with_spin_labels(tmp_path, mo_removal, emptied, expected_spin):
+    mol = _be_two_site_molecule(tmp_path, mo_removal)
+    occ = np.asarray(mol.mf.mo_occ)
+    assert mol.is_open_shell is True
+    assert mol.mf.mol.charge == 2
+    assert mol.mf.mol.spin == expected_spin
+    n_alpha, n_beta = occ[0].sum(), occ[1].sum()
+    assert tuple(mol.mf.mol.nelec) == (int(n_alpha), int(n_beta))
+    for spin_idx, mo in emptied:
+        assert occ[spin_idx, mo] == 0
+    for spin_idx in (0, 1):
+        for mo in (0, 1):
+            if (spin_idx, mo) not in emptied:
+                assert occ[spin_idx, mo] == 1
+    assert _electron_count(mol, mol._core_hole_dm0) == pytest.approx(2.0, abs=1e-8)

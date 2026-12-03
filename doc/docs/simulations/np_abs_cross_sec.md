@@ -26,7 +26,11 @@ Classical **absorption, scattering, and extinction** efficiencies for a spherica
 
 ## Typical outputs
 
-- Efficiency spectra / arrays and optional Lorentzian peak fits
+- `output_arrays.txt` — columns `Wavelengths`, `Abs`, `Scatt` (efficiencies)
+- `abs_scatt_efficiencies.png` — absorption and scattering efficiency spectra
+- `plasmon_multi_peak_fit.png` — multi-peak Lorentzian fit, only with `"line_fit": true`
+
+Efficiencies are cross sections divided by $\pi R^2$. The incident intensity is the flux through the face of the flux box that the source wave enters, divided by that face's area $(2(R+p))^2$, where $p$ is `flux_padding`.
 
 ## Template
 
@@ -34,7 +38,7 @@ Copy and edit:
 
 ```bash
 cp templates/template-np_abs_cross_sec.json my_run.json
-python -m plasmol.main -f my_run.json -vv -l run.log
+python -m plasmol.main my_run.json -vv -l run.log
 ```
 
 Source (repo path): `templates/template-np_abs_cross_sec.json`

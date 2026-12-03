@@ -108,8 +108,15 @@ def test_log_checkpoint_preamble(caplog):
     assert "every 400 time steps" in text
     assert "checkpoint.npz" in text
     assert "only the final archive is kept" in text
-    assert "params_dict" in text
     assert "d = np.load(" in text
+    # The archive key list is DEBUG-only.
+    assert "Checkpoint archive keys" not in text
+
+    caplog.clear()
+    caplog.set_level(logging.DEBUG, logger="main")
+    log_checkpoint_preamble(params)
+    assert "Checkpoint archive keys" in caplog.text
+    assert "params_dict" in caplog.text
 
 
 def test_cleanup_keeps_periodic_checkpoint_when_run_stops_early(tmp_path, monkeypatch):
@@ -133,7 +140,8 @@ def test_cleanup_keeps_periodic_checkpoint_when_run_stops_early(tmp_path, monkey
     assert (tmp_path / "final-checkpoint.npz").read_bytes() == b"final"
     assert not (tmp_path / ".checkpoint.npz").exists()
     assert not (tmp_path / ".final-checkpoint.npz").exists()
-    assert not (tmp_path / "checkpoint.npz.lock").exists()
+    # Cleanup no longer sweeps *.lock. A stray lock file is left alone.
+    assert (tmp_path / "checkpoint.npz.lock").read_bytes() == b"lock"
 
 
 def test_cleanup_removes_periodic_checkpoint_after_success(tmp_path, monkeypatch, caplog):

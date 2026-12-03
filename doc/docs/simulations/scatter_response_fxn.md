@@ -25,7 +25,9 @@ Chen2010-style **scatter response** workflow: multiple polarized FDTD runs (with
 
 ## Typical outputs
 
-- Probe field data / pickles under the job directory (see driver logging)
+- `field_data_{x,y}_{np,vac}.pkl` — probe-point time series for each polarization, with and without the NP
+- `dielectric_slice_*.png` — dielectric map of each case
+- Plots of the raw fields (`raw_{pol}_fields.png`) and the response (`lambda_chen2010_fig1.png`) in `output/`
 
 ## Template
 
@@ -33,7 +35,7 @@ Copy and edit:
 
 ```bash
 cp templates/template-scatter_response_fxn.json my_run.json
-python -m plasmol.main -f my_run.json -vv -l run.log
+python -m plasmol.main my_run.json -vv -l run.log
 ```
 
 Source (repo path): `templates/template-scatter_response_fxn.json`

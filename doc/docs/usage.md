@@ -8,11 +8,14 @@ PlasMol is run from the command line and is controlled almost entirely by a sing
 python -m plasmol.main input.json [options]
 ```
 
-**Options**:
+After `pip install -e .`, the `plasmol` command is the same: `plasmol input.json [options]`.
 
-- `-f`, `--input` : Path to JSON input file (will assume first file given is input if not specified).
+**Arguments and options**:
+
+- `input` (positional) : Path to the JSON input file. A path ending in `.npz` is treated as `--checkpoint`.
 - `-l`, `--log` : Path to log file (default: print to terminal).
-- `-v`, `-vv` : Verbosity (`-v` = INFO (default), `-vv` = DEBUG).
+- `-v` : Verbosity. Without it the log level is INFO; `-v` (or `-vv`) switches to DEBUG and also writes a `run_parameters` file listing every parsed parameter.
+- `-c`, `--checkpoint` : Path to a checkpoint `.npz`. Given without an input file, it restores the input JSON, geometry, and CSVs from the archive and exits. See [Checkpointing](checkpointing.md).
 - `--describe` : Print a rich table of **all** supported parameters (with types, defaults, descriptions, units) and exit. Extremely useful for exploring the schema.
 - `--help` : Show CLI help.
 
@@ -137,7 +140,7 @@ If `driver` is omitted it is inferred from which top-level sections are present:
 - Only `"plasmon"` → `classical`
 - Both `"molecule"` and `"plasmon"` → `plasmol`
 
-Driver-specific keys (absorption, comparison, core-hole, NP cross-section, scatter probes) live **on this dict**, next to `"name"`. See [§5](#5-additional_parameters) and [Drivers](simulations/index.md).
+Driver-specific keys (absorption, comparison, core-hole, NP cross-section, scatter probes) live **on this dict**, next to `"name"`. See [§5](#5-driver-keys-and-additional_parameters) and [Drivers](simulations/index.md).
 
 ## 2. "plasmon"
 
@@ -218,7 +221,7 @@ Defines the incident electromagnetic source within the FDTD simulation. Again, i
 
 If you want to provide a custom source, you'll need to go into `classical/sources.py` and inject the source function (`src_func`). Additionally the `"type"` must be the name of the function.
 
-Note: At v1.2.0, all other variables for your custom source function not stated above as supported (such as wavelength and frequency) must be hard coded into the `src_func` within `classical/sources.py`.
+Note: At v1.3.0, all other variables for your custom source function not stated above as supported (such as wavelength and frequency) must be hard coded into the `src_func` within `classical/sources.py`.
 
 ### 2.3 "nanoparticle"
 
@@ -241,7 +244,7 @@ This section specifies details about the singular NP in your simulation.
 | `radius` | int or float | Radius of Spherical NP | – | μm |
 | `center` | list of int or float | Center position of Spherical NP | [0, 0, 0] | μm |
 
-Note: At v1.2.0, only **spherical** NPs are supported. A dielectric that is not in `meep.materials` is described in [Custom nanoparticle materials](custom_material.md). The poles stay in that Python file.
+Note: At v1.3.0, only **spherical** NPs are supported. A dielectric that is not in `meep.materials` is described in [Custom nanoparticle materials](custom_material.md). The poles stay in that Python file.
 
 ### 2.4 "images"
 
@@ -284,6 +287,7 @@ This set is necessary to specify details about how the molecule will be treated 
 | `position` | list of int or float | Location of the quantum molecule inside the Meep cell | – | μm |
 | `tolerance_field_e` | int or float | Minimum E at molecule position before triggering quantum propagation (hybrid only) | 1e-20 | a.u. |
 | `back_propagation` | bool | Whether to inject the molecular induced dipole back into Meep as a CustomSource | True | – |
+| `back_propagation_sym_override` | bool | Allow mirror symmetries with back-propagation when the molecule is on a coordinate axis. Not recommended; the induced dipole may still break the symmetries | False | – |
 
 ## 3. "molecule"
 
@@ -319,7 +323,7 @@ Contains all parameters for the RT-TDDFT quantum simulation of the molecule. Thi
 
 **Basis angular type.** PlasMol defaults to **Cartesian** Gaussians (`basis_coords: "cartesian"`, 6 $d$ functions), matching stock NWChem. PySCF’s own default is spherical (5 $d$). Set `"basis_coords": "spherical"` (or `"cartesian": false`) to match PySCF.
 
-A `geometry` string is a path to a `.xyz` file (relative paths are resolved from the input JSON’s directory). Use the usual two-line XYZ header, then one atom per line:
+A `geometry` string is a path to a `.xyz` file (relative paths are resolved from the input JSON’s directory). The standard layout is the atom count, a comment line, then one atom per line:
 
 ```xyz
 3
@@ -329,20 +333,18 @@ H   0.000000   0.757000   0.520588
 H   0.000000  -0.757000   0.520588
 ```
 
-| Line (after blank lines are dropped) | Role |
-| -------------------------------------- | ------ |
-| 1 | Atom count (a lone integer). Optional as a *value*, but this slot must still exist |
-| 2 | Title / comment. **Any text** is allowed and is never parsed as an atom |
-| 3 … | `Symbol x y z` (or atomic number + coordinates), whitespace-separated |
+An atom line is `Symbol x y z` (or atomic number + coordinates). Spaces, tabs, and commas all separate fields (`O,0,0,0` is fine), Windows line endings are fine, and extra columns after *z* are ignored. Three layouts are read:
 
-`geometry_units` still applies (`"bohr"` or `"angstrom"`). Extra columns after *z* are ignored.
+| Layout | How it is read |
+| -------- | ---------------- |
+| Standard XYZ | First non-empty line is a lone integer (the atom count). The next line is the comment, even if it is blank or looks like an atom. Exactly that many atom lines are read; later lines (e.g. more frames) are ignored with a warning. If the count is followed directly by the atoms with no comment line, that is accepted too |
+| Header, then atoms | Any non-atom lines first (a name, an atom count, blank lines, in any order), then the atoms, e.g. `Na` / `1` / blank / `Na 0 0 0`. A count in the header must match the number of atoms |
+| Atoms only | No header; every line is an atom |
 
-```{note}
-The reader always takes coordinates starting at the **third non-empty line**. The first line does **not** have to be the atom count (any lone integer in the file can supply the count), but you still need two non-empty lines before the atoms you want parsed. A file that is only coordinate lines will skip the first two atoms.
-```
+`geometry_units` still applies (`"bohr"` or `"angstrom"`).
 
 ```{warning}
-JSON comment markers (`#`, `//`, `--`, `%`) are **not** stripped from `.xyz` files. Do not put `#` comments on atom lines or extra comment lines between atoms — those shift the “start at line 3” window and will be read as atoms. Put remarks on line 2 only. Comma-separated coordinates (`O,0,0,0`) are not accepted.
+JSON comment markers (`#`, `//`, `--`, `%`) are **not** stripped from `.xyz` files. Text after *z* on an atom line is ignored, but a comment line placed between atoms is an error. PlasMol stops with a message naming the file and line when a line in the atom block cannot be read or the atom count does not match.
 ```
 
 #### Rotation
@@ -384,10 +386,17 @@ Omit `rotation` to keep the input frame. The same block is honored on `quantum`,
 
 | Key | Type | Description | Default | Units |
 | ----- | ------ | --------- | ------------- | ------- |
-| `propagator.type` | str | Time-propagation algorithm ("magnus2", "rk4", or "step") | `"magnus2"` | – |
-| `propagator.pc_convergence` | float | Predictor-corrector convergence threshold (Magnus2 and RK4) | 1e-12 | a.u. |
-| `propagator.max_iterations` | int | Maximum predictor-corrector iterations (Magnus2 and RK4) | 200 | – |
+| `propagator.type` | str | Time-propagation algorithm ("magnus2", "rk4", "rk4_bm", or "step") | `"magnus2"` | – |
+| `propagator.pc_convergence` | float | Predictor-corrector convergence threshold (magnus2 and rk4_bm) | 1e-12 | a.u. |
+| `propagator.max_iterations` | int | Maximum predictor-corrector iterations (magnus2 and rk4_bm) | 200 | – |
 | `hermiticity_tolerance` | float | Tolerance used when checking that matrices are Hermitian | 1e-12 | a.u. |
+
+- **`magnus2`** — second-order Magnus exponential with a self-consistent predictor–corrector at the step midpoint. Second order in a smooth pulse. See [Appendix A1](methodology.md#appendix-a1-rt-tddft-propagation).
+- **`rk4`** — classical fourth-order Runge–Kutta with one Fock matrix frozen for all four stages, the same layout as TIDES. The stages use $F[\mathbf{D}(t), \mathbf{E}(t)]$. The step is the degree-4 Taylor polynomial of $\exp(-\mathrm{i}\,\Delta t\,F)$, so it does not preserve the orbital norm. `pc_convergence` and `max_iterations` are not used. After the step the stored Fock is $F[\mathbf{D}(t+\Delta t), \mathbf{E}(t+\Delta t)]$ when the next field sample is known.
+- **`rk4_bm`** — fourth-order **commutator-free exponential** (Blanes and Moan). It uses the Fock matrix at the two Gauss nodes of the step, settled by a predictor–corrector with the same `pc_convergence` and `max_iterations`. Fourth order in a smooth pulse, and unitary for a Hermitian Fock.
+- **`step`** — modified-midpoint unitary transformation (MMUT) leapfrog, $C(t+\Delta t)=\exp(-2\mathrm{i}\,\Delta t\,F(t))\,C(t-\Delta t)$. No predictor–corrector, so `pc_convergence` and `max_iterations` are not used. When a kick switches on or off it takes one self-starting step instead of the leap, so the kick reaches both interleaved leapfrog chains.
+
+If the Magnus2 or `rk4_bm` predictor–corrector does not converge within `max_iterations`, that step is retried once as two steps of $\Delta t/2$.
 
 ### 3.3 Quantum Source (pure quantum runs only)
 
@@ -413,11 +422,15 @@ When running a standalone RT-TDDFT simulation (no `"plasmon"` section), provide 
 | ----- | ------ | --------- | ---- | ------------- | ------- |
 | `type` | str | All | Shape of the external field ("pulse" or "kick") | – | – |
 | `intensity` | float | All | Peak electric-field strength | – | a.u. |
-| `peak_time` | float | All | Time at which the pulse/kick reaches maximum | – | a.u. |
-| `width_steps` | int | All | Width of the pulse in number of time steps | – | – |
+| `peak_time` | float | All | Time at which the pulse/kick reaches maximum. For a kick it must be one of the time-grid samples | – | a.u. |
+| `width_steps` | int | `pulse` | Width of the Gaussian envelope in number of time steps (required but unused for a kick, which is one sample) | – | – |
 | `component` | str | All | Direction of the electric field ("x", "y", or "z") | – | – |
 | `additional_parameters.wavelength` | float | `pulse` | Central wavelength of the pulse | – | μm |
-| `additional_parameters.frequency` | float | `pulse` | Central frequency of the pulse (alternative to wavelength) | – | 1/a.u. |
+| `additional_parameters.frequency` | float | `pulse` | Central frequency of the pulse (alternative to wavelength; converted as wavelength = 1/frequency) | – | 1/μm |
+
+A kick is a single nonzero sample of height `intensity` at `peak_time`, held for that one step. Only `"pulse"` and `"kick"` exist; a new shape has to be implemented in `plasmol/quantum/sources.py` (`QUANTUMSOURCE`) first.
+
+The whole source field is computed on the time grid before propagation, so `field_e.csv` is written in full at the start of a run. Its header says so; the file is not a record of how far the run got (use `field_p.csv` for that).
 
 For absorption spectra use `"type": "kick"` together with `"driver": {"name": "absorption", ...}` (or the string `"absorption"` plus defaults).
 
@@ -449,6 +462,8 @@ Optional energy-dependent imaginary potential added to the Fock matrix for lifet
 
 Optional sudden SCH/DCH on a **quantum**, **absorption**, or **plasmol** run. The dedicated `"driver": "core_hole"` workflow does **not** use this for propagation — it only surveys listed MOs by atom index and PySCF shell. See [Core-Hole Dynamics](core_hole.md).
 
+`molecule.charge` and `molecule.spin` are the molecule **before** the hole, not the ion after it. A sodium 1s DCH is neutral Na: `"charge": 0`, `"spin": 1`. PlasMol removes the electrons and updates charge and spin. Do not enter the Na²⁺ charge.
+
 ```json
 {
   "core_hole": {
@@ -456,18 +471,20 @@ Optional sudden SCH/DCH on a **quantum**, **absorption**, or **plasmol** run. Th
     "mo_occ_filepath": "mo_occ.csv",
     "watch_indices": [0, 1, 2, 3],
     "filter_by_amplitude": false,
-    "amplitude_threshold": 0.2
+    "amplitude_threshold": 0.2,
+    "initial_state": "sudden"
   }
 }
 ```
 
 | Key | Type | Description | Default |
 | ----- | ------ | ------------- | --------- |
-| `mo_removal_index_dict` | dict | 0-based MO index → electrons to remove (1 or 2). `{i:1}` SCH; `{i:2}` DCH; `{i:1,j:1}` two SCH | required |
+| `mo_removal_index_dict` | dict | 0-based MO index → electrons to remove: `1` (the α electron), `2` (both), a spin label (`"alpha"`/`"a"` or `"beta"`/`"b"`), or a list of one or two labels (`["alpha", "beta"]`). `{i:1}` SCH; `{i:2}` DCH; `{i:1,j:1}` two SCH | required |
 | `mo_occ_filepath` | str | CSV path for time-dependent hole occupations | required (production) |
 | `watch_indices` | list | MO indices to plot (logging is 0…LUMO+1) | all logged |
 | `filter_by_amplitude` | bool | Filter plot by peak-to-peak amplitude | false |
 | `amplitude_threshold` | float | Amplitude cutoff when filtering | 0.2 |
+| `initial_state` | str | `"sudden"`: neutral MOs with the holes emptied, no re-SCF. `"relaxed"`: MOM/ΔSCF re-optimized ion with the same spin orbitals kept empty. See [Core-Hole Dynamics](core_hole.md#initial-state-sudden-or-relaxed) | `"sudden"` |
 
 ## 4. "files"
 
@@ -495,7 +512,7 @@ Controls output file names and checkpointing behavior.
 | `checkpoint.filepath` | str | Path to the `.npz` checkpoint file | – | – |
 | `field_e_filepath` | str | CSV file for the electric field felt by the molecule | `"field_e.csv"` | – |
 | `field_p_filepath` | str | CSV file for the induced dipole (polarization) of the molecule | `"field_p.csv"` | – |
-| `spectra_e_vs_p_filepath` | str | PNG file showing incident field vs. molecular response | auto-timestamped | – |
+| `spectra_e_vs_p_filepath` | str | PNG file showing incident field vs. molecular response. If the field is zero at every time (e.g. a field-free core-hole run), only the response is plotted | `"field_e_vs_p.png"` | – |
 
 **Note**: Checkpointing is only supported for pure quantum (molecule-only) simulations. Use either `frequency_steps` **or** `frequency_time`, not both. Resume workflow, what is stored, and what is **not** supported: [Checkpointing](checkpointing.md).
 
@@ -524,7 +541,7 @@ Runs directional trajectories and Fourier-transforms the induced dipole. Hybrid 
 
 | Key | Type | Description | Default | Units |
 | ----- | ------ | --------- | ------------- | ------- |
-| `gamma` | float | Broadening (damping) factor applied before FFT | – | a.u. |
+| `gamma` | float | Broadening (damping) factor applied before FFT | 0 | a.u. |
 | `min_ev` | float | Lower energy limit of the plotted spectrum | 1.5 | eV |
 | `max_ev` | float | Upper energy limit of the plotted spectrum | 5.0 | eV |
 | `spectrum_filepath` | str | Output PNG (and `.csv`) for the spectrum. With several `observables`, files are `{stem}_{name}.png` | – | – |
@@ -566,7 +583,7 @@ Ground-state SCF across basis sets / XC functionals; MO energy plots.
 | `num_virtual` | int | Number of virtual orbitals to display | – | – |
 | `y_min` / `y_max` | float | Energy axis limits (Hartree) | – | Ha |
 | `index_min` / `index_max` | int | MO index range to display (1-based) | – | – |
-| `dir_name` | str | Directory in which comparison plots are saved | auto-timestamped | – |
+| `dir_name` | str | Directory in which comparison plots are saved | `"comparison-plots"` | – |
 
 ### 5.3 Scatter response (`"name": "scatter_response_fxn"`)
 
@@ -630,4 +647,4 @@ See [Core-Hole Dynamics](core_hole.md).
 
 ---
 
-*This document reflects PlasMol v1.2.0 JSON input format.*
+*This document reflects PlasMol v1.3.0 JSON input format.*

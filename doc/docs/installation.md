@@ -2,7 +2,7 @@
 
 ## Prerequisites
 
-- Python ≥ 3.8
+- Python ≥ 3.9
 - Git
 - Meep (via conda is strongly recommended)
 - Optional but recommended: `conda` or `venv` for environment isolation
@@ -58,4 +58,6 @@ python -m plasmol.main --describe | head -30
 ```
 
 You should see the CLI help and a parameter table.
+
+`pip install -e .` also installs a `plasmol` command, so `plasmol --help` and `plasmol input.json` work the same as `python -m plasmol.main --help` and `python -m plasmol.main input.json`.
 

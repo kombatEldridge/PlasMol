@@ -27,18 +27,18 @@ Two files are maintained during a run:
 | `checkpoint.npz` (name from `files.checkpoint.filepath`) | Periodic snapshot every `frequency_steps` or `frequency_time`. Removed after a successful finish. Kept if the run stops early. |
 | `final-checkpoint.npz` | Written from the last completed step. This is the only checkpoint left after a successful run. |
 
-Hidden working copies (`.checkpoint.npz`, `.checkpoint_x.npz`, …) are used while workers write. They are removed when the process exits. After a successful finish the periodic snapshot is removed as well, so resume from the visible `final-checkpoint.npz`. If the run stops early, that periodic file stays; resume from it or from `final-checkpoint.npz`.
+Hidden working copies (`.checkpoint.npz`, `.checkpoint_x.npz`, …) are used while workers write. The dot goes on the file name only, so a checkpoint in a folder keeps its working copies and its final archive in that folder: `runs/na2/checkpoint.npz` uses `runs/na2/.checkpoint.npz` and `runs/na2/final-checkpoint.npz`. The working copies are removed when the process exits. After a successful finish the periodic snapshot is removed as well, so resume from the visible `final-checkpoint.npz`. If the run stops early, that periodic file stays; resume from it or from `final-checkpoint.npz`.
 
 On each snapshot PlasMol embeds:
 
-- **Propagator state** — `D_ao_0`, `mo_coeff`, and either Magnus2 `F_orth_n12dt` or step `C_orth_ndt` (UKS keeps a leading spin axis)
+- **Propagator state** — `D_ao_0`, `mo_coeff`, and either Magnus2 `F_orth_n12dt` or step `C_orth_ndt`; RK4 needs nothing beyond `mo_coeff` (UKS keeps a leading spin axis)
 - **Clock** — `checkpoint_time` (a.u.), or `checkpoint_time_x/y/z` for three-direction absorption
 - **Input copy** — raw JSON bytes plus the geometry file, if any
 - **CSVs** — `field_e` / `field_p` (per direction when needed) as raw file bytes
 - **Core-hole** — `core_hole_mo_occ_content` when `molecule.core_hole` is active.
 - **Flags** — `is_absorption`, `is_open_shell`, `updated_after_init`
 
-At job start the log prints a one-time preamble (interval, archive keys, unpack snippet). Each archive write is a DEBUG line (``Checkpoint written`` / ``Checkpoint updated`` plus the snapshot time and path). To inspect a file later:
+At job start the log prints a one-time preamble (interval, file names, unpack snippet). It is printed after both the periodic checkpoint and the final archive are set up, so if either one was renamed to avoid an existing file (see [Resume](#resume-two-steps) below), the preamble shows the renamed path that is actually written. The list of archive keys is part of it only at DEBUG level (`-v`). Each archive write is a DEBUG line (``Updated checkpoint file …`` or ``Updated per-dir … checkpoint …`` plus the snapshot time and path). To inspect a file later:
 
 ```bash
 python -m plasmol.utils.npz checkpoint.npz
@@ -77,10 +77,12 @@ This writes a restored input (`…_restored.json`), restored geometry if needed 
 **2. Continue from the restored input**
 
 ```bash
-python -m plasmol.main -f my_run_restored.json -vv -l resume.log
+python -m plasmol.main my_run_restored.json -vv -l resume.log
 ```
 
-New snapshots go to `checkpoint_new.npz` so the archive you resumed from is not overwritten. A finished resume writes `final-checkpoint_new.npz` and then removes `checkpoint_new.npz`. The archive named with `-c` is not removed.
+New snapshots go to `checkpoint_new.npz` so the archive you resumed from is not overwritten. A finished resume writes `final-checkpoint_new.npz` and then removes `checkpoint_new.npz`. The archive named with `-c` is not removed. If the hidden working copy for a target name is already on disk (for example after an interrupted run), PlasMol picks the next unused name instead (`checkpoint_new_new.npz`, …, avoiding both hidden and visible files), and does the same for the final archive.
+
+When the run continues, the restored CSVs are first trimmed to the checkpoint: `field_e` keeps rows up to `checkpoint_time`, and `field_p` and the core-hole occupation CSV keep rows up to `checkpoint_time` + `dt` (the state the snapshot holds). Repeated timestamps left by earlier resumes are dropped. New rows are then appended, so a stopped-and-resumed run gives the same files as one that ran straight through. The log prints a ``Simulation progress: N% done …`` line at the first resumed step, in addition to the usual 10% marks.
 
 Before step 2 you may edit the restored JSON. Parameters treated as safe include `dt`, `t_end`, checkpoint frequency / filepath, absorption spectrum window / `npz_filepath`, `spectra_e_vs_p_filepath`, and verbosity.
 

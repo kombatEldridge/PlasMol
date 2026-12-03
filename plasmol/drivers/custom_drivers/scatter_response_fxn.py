@@ -141,8 +141,7 @@ def _run_one_case(params, pol_label: str, with_nanoparticle: bool):
     field_data = getattr(sim, 'field_data', {})
 
     # === Save to pickle ===
-    suffix = "np" if with_nanoparticle else "vac"
-    filename = f"field_data_{pol_label.lower()}_{suffix}.pkl"
+    filename = pickle_filename(pol_label, with_nanoparticle)
     with open(filename, "wb") as f:
         pickle.dump(field_data, f)
 
@@ -198,10 +197,10 @@ def run(params):
     logger.info("\n" + "="*80)
     logger.info("FDTD Response Driver finished. Four pickle files ready for λ computation.")
 
-    x_np  = load_pickle("field_data_X_NP.pkl")
-    y_np  = load_pickle("field_data_Y_NP.pkl")
-    x_vac = load_pickle("field_data_X_VAC.pkl")
-    y_vac = load_pickle("field_data_Y_VAC.pkl")
+    x_np  = load_pickle(pickle_filename("X", True))
+    y_np  = load_pickle(pickle_filename("Y", True))
+    x_vac = load_pickle(pickle_filename("X", False))
+    y_vac = load_pickle(pickle_filename("Y", False))
 
     # Time axis (all probes should have identical sampling)
     first_probe = list(x_np.keys())[0]
@@ -317,6 +316,16 @@ def run(params):
 
     logger.info("\nAll plotting and λ computation complete.")
 
+
+
+def pickle_filename(pol_label: str, with_nanoparticle: bool) -> str:
+    """Pickle written by one case, e.g. ``field_data_x_np.pkl``.
+
+    Saving and loading both use this, so the name matches on case-sensitive
+    filesystems (Linux clusters), not only on macOS.
+    """
+    suffix = "np" if with_nanoparticle else "vac"
+    return f"field_data_{pol_label.lower()}_{suffix}.pkl"
 
 
 def load_pickle(name):

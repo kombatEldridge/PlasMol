@@ -785,7 +785,16 @@ def test_molecule_source_invalid_type(tmp_path):
     def _mod(c):
         c.pop("plasmon", None)
         c["molecule"]["source"].update({"type": "sine"})
-    _test_validation_error(tmp_path, _mod, ValueError, "Molecule source must be of type 'pulse', 'kick', or 'custom_shape'")
+    _test_validation_error(tmp_path, _mod, ValueError, "Molecule source must be of type 'pulse' or 'kick'")
+
+
+def test_molecule_source_custom_shape_rejected(tmp_path):
+    # QUANTUMSOURCE has no 'custom_shape' implementation (only a commented
+    # template), so validation must reject it instead of failing in the driver.
+    def _mod(c):
+        c.pop("plasmon", None)
+        c["molecule"]["source"].update({"type": "custom_shape"})
+    _test_validation_error(tmp_path, _mod, ValueError, "must be of type 'pulse' or 'kick' and not 'custom_shape'")
 
 
 def test_molecule_source_pulse_missing_frequency(tmp_path):

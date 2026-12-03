@@ -53,7 +53,7 @@ The `images.additional_parameters` list is passed to Meep’s `output_png` / `h5
 **Run**:
 
 ```bash
-python -m plasmol.main -f classical.json -vv -l classical.log
+python -m plasmol.main classical.json -vv -l classical.log
 ```
 
 **Outputs**:
@@ -71,7 +71,7 @@ Animated $E_z$ around the gold nanoparticle under continuous-wave drive (`-m -1`
 
 ## Tutorial 2: Quantum RT-TDDFT — Induced Dipole of a Molecule
 
-Compute the time-dependent induced dipole of a water molecule under a pulsed electric field.
+Compute the time-dependent induced dipole of a water molecule after a δ-kick electric field.
 
 **JSON input** (`quantum_pulse.json`):
 
@@ -112,7 +112,7 @@ Compute the time-dependent induced dipole of a water molecule under a pulsed ele
 **Run**:
 
 ```bash
-python -m plasmol.main -f quantum_pulse.json -vv -l quantum.log
+python -m plasmol.main quantum_pulse.json -vv -l quantum.log
 ```
 
 **Outputs**:
@@ -173,7 +173,7 @@ Compute the absorption spectrum of water using three directional delta-kick simu
 **Run**:
 
 ```bash
-python -m plasmol.main -f absorption_spectrum.json -vv -l spectrum.log
+python -m plasmol.main absorption_spectrum.json -vv -l spectrum.log
 ```
 
 PlasMol automatically runs **three parallel simulations** (x/y/z kicks), applies damping, performs the FFT, and produces a normalized absorption spectrum.
@@ -262,7 +262,7 @@ As in Tutorial 1, `images.additional_parameters` sets a fixed h5topng color scal
 **Run**:
 
 ```bash
-python -m plasmol.main -f hybrid.json -vv -l hybrid.log
+python -m plasmol.main hybrid.json -vv -l hybrid.log
 ```
 
 **What happens internally**:
@@ -326,9 +326,9 @@ Add to your JSON:
 }
 ```
 
-Then run with that driver. The script produces `output_arrays.txt`, efficiency plots, and a multi-peak Lorentzian fit of the plasmon resonance.
+Then run with that driver. The script produces `output_arrays.txt` (wavelength, absorption and scattering efficiencies) and `abs_scatt_efficiencies.png`. Efficiencies are cross sections divided by $\pi R^2$; the incident intensity is the flux through the face of the flux box the wave enters, divided by that face's area $(2(R+p))^2$, where $p$ is `flux_padding`. Set `"line_fit": true` on the driver to also get a multi-peak Lorentzian fit of the plasmon resonance (`plasmon_multi_peak_fit.png`).
 
-For hybrid NP+molecule *spectra*, prefer the `absorption` driver with a plasmon section (see [Fourier Spectra](methodology/fourier.md)).
+For hybrid NP+molecule *spectra*, prefer the `absorption` driver with a plasmon section (see [Fourier Spectra](fourier.md)).
 
 **Results**:
 
@@ -339,8 +339,8 @@ For hybrid NP+molecule *spectra*, prefer the `absorption` driver with a plasmon 
 ## Advanced / Custom Workflows
 
 - **Adding custom observables**: In `quantum/molecule.py` add a new method (e.g. `calculate_sers_enhancement()`), then call it inside `quantum/propagation.py` after each step. The result can be written to CSV.
-- **New electric field shapes**: Add to `classical/sources.py` (MEEPSOURCE) or `quantum/sources.py` (QUANTUMSOURCE) and register in the JSON schema via `params.py`.
-- **New propagators**: Implement in `quantum/propagators/`, add to the map in `params.py`, and update validation.
+- **New electric field shapes**: Add to `classical/sources.py` (MEEPSOURCE) or `quantum/sources.py` (QUANTUMSOURCE), add any new keys to `param_defs` in `utils/struct.py`, and accept the new type in the matching `utils/params_helpers/has_*_source.py` check.
+- **New propagators**: Implement in `quantum/propagators/`, add to `propagator_map` in `utils/params_helpers/form_all.py`, and add the name to the allowed list in `utils/params_helpers/has_molecule.py`.
 
 All extension points are documented with comments in the source code.
 
@@ -388,7 +388,7 @@ Quickly compare HOMO/LUMO and orbital energies across multiple basis sets and fu
 **Run**:
 
 ```bash
-python -m plasmol.main -f mo_comparison.json -vv
+python -m plasmol.main mo_comparison.json -vv
 ```
 
 **Outputs**:
@@ -411,6 +411,8 @@ Single panel example (sto3g + PBE0):
 ## Tutorial 7: Core-Hole (SCH / DCH) MO Tracking
 
 Create a sudden double core-hole on MO 0 and track hole occupations. Production SCH/DCH is `molecule.core_hole` on the quantum (or absorption) driver; `"driver": "core_hole"` only surveys candidate MOs by atom index and PySCF shell.
+
+`charge` and `spin` are the molecule before the hole. 3-pentanone below is a closed-shell neutral, so both are 0. A 1s DCH on sodium is the same idea with neutral Na: `"charge": 0` and `"spin": 1`, not the Na²⁺ charge. PlasMol applies the hole after the SCF.
 
 ```json
 {
@@ -475,7 +477,9 @@ H     0.86990233     2.60003036    -0.01678504
 
 3-pentanone double core-hole on MO 0 (`{"0": 2}`):
 
-![E-field vs induced dipole (Tutorial 7)](assets/tutorials/tutorial7_output.png)
+This run has no source, so `field_e.csv` is all zeros. Current versions of PlasMol then plot only the induced dipole in `output.png`, one panel per component. The image below is from an older version that also drew the zero field next to the dipole.
+
+![E-field vs induced dipole (Tutorial 7, older version)](assets/tutorials/tutorial7_output.png)
 
 ![Hole occupation vs time on neutral MOs (Tutorial 7)](assets/tutorials/tutorial7_mo_occ.png)
 
@@ -563,7 +567,7 @@ Na
 Na    0.00000000    0.00000000    0.00000000
 ```
 
-Switch `"polarization": "perpendicular"` for the tangential spectrum. Details: [Fourier Spectra](methodology/fourier.md) § Parallel and perpendicular.
+Switch `"polarization": "perpendicular"` for the tangential spectrum. Details: [Fourier Spectra](fourier.md#parallel-and-perpendicular-methodology).
 
 **Results**:
 

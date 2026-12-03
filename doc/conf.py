@@ -9,8 +9,8 @@ from datetime import datetime
 project = "PlasMol"
 author = "Brinton King Eldridge"
 copyright = f"{datetime.now().year}, {author}"
-release = "1.2.0"
-version = "1.2.0"
+release = "1.3.0"
+version = "1.3.0"
 
 # -- General configuration ---------------------------------------------------
 extensions = [
